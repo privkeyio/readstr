@@ -24,6 +24,7 @@ import {
   fetchSubscriptionListFromServer,
   getSyncRelaysFromServer,
   isAcceptableListCreatedAt,
+  MAX_SYNC_FEEDS,
   normalizeUrlForComparison,
   normalizeNpub
 } from '@/lib/nostr-sync'
@@ -44,6 +45,8 @@ function limitPerUser(name: string, pubkey: string, max: number, windowMs: numbe
 const REACTIVATE_SUBSCRIPTION = { deletedAt: null, readListAppliedAt: null }
 // Feed ids per batched revive query during a subscription list import.
 const REVIVE_BATCH_SIZE = 500
+// Largest value of a Postgres integer column, as Category.sortOrder
+const INT4_MAX = 2147483647
 
 // Profile discovery opens up to MAX_REQUEST_RELAYS sockets and lookups per
 // call, so it gets its own per-user budget.
@@ -350,6 +353,9 @@ export const feedRouter = createTRPCRouter({
               // locally, so the list revives it. One unsubscribed since counts
               // as local, so an older list cannot undo the unsubscribe.
               const remoteListAt = new Date((remoteCreatedAt ?? 0) * 1000)
+              // A list dated ahead of this server's clock by an allowed skew
+              // says nothing of edits made here before its created_at.
+              const editGuardAt = new Date(Math.min(remoteListAt.getTime(), Date.now()))
 
               const allSubs: SubscriptionWithFeed[] = await ctx.db.subscription.findMany({
                 where: { userPubkey: ctx.nostrPubkey },
@@ -360,7 +366,10 @@ export const feedRouter = createTRPCRouter({
               const npubKey = (value: string) => `NOSTR:${normalizeNpub(value)}`
               const subKey = (s: SubscriptionWithFeed) =>
                 s.feed.type === 'RSS' ? rssKey(s.feed.url!) : npubKey(s.feed.npub || s.feed.url!)
-              const remoteDeletedNpubs = new Set((remoteList.deleted ?? []).map(npubKey))
+              const isHttpUrl = (value: string) => /^\s*https?:\/\//i.test(value)
+              // An RSS URL with an npub in it, as a bridge's, deletes that RSS
+              // feed, not the npub's Nostr feed.
+              const remoteDeletedNpubs = new Set((remoteList.deleted ?? []).filter((d) => !isHttpUrl(d)).map(npubKey))
 
               // The list names an npub for the main or the video feed alike, so
               // a local video row only stands in for its main feed when the list
@@ -382,6 +391,103 @@ export const feedRouter = createTRPCRouter({
                 else revivable.set(subKey(s), s)
               }
 
+              // The list's tag and category entries by the key of the feed they are
+              // about. One spelled as the list lists a feed is about that feed,
+              // of that kind; any other goes by its shape, an http(s) URL being
+              // an RSS feed, so an entry spelled differently still finds its
+              // feed. An exact entry wins over one that only normalizes to the
+              // same key, so an RSS URL with an npub in it never speaks for that
+              // npub's Nostr feed, nor an npub for the RSS feed.
+              const exactRss = new Set(remoteList.rss.map((u) => u.trim()))
+              const exactNostr = new Set(remoteList.nostr.map((n) => n.trim()))
+              const entriesByKey = <T>(map: Record<string, T> | undefined, clean: (value: T) => T) => {
+                const exact = new Map<string, T>()
+                const spelled = new Map<string, T>()
+                for (const [entryKey, value] of Object.entries(map ?? {})) {
+                  const k = entryKey.trim()
+                  const isExact = exactRss.has(k) || exactNostr.has(k)
+                  const isRss = exactRss.has(k) || (!exactNostr.has(k) && (isHttpUrl(k) || !/npub1/i.test(k)))
+                  const key = isRss ? rssKey(k) : npubKey(k)
+                  const target = isExact ? exact : spelled
+                  if (!target.has(key)) target.set(key, clean(value))
+                }
+                for (const [key, value] of spelled) if (!exact.has(key)) exact.set(key, value)
+                return exact
+              }
+              // Tags trimmed, without empty ones or exact repeats; they and
+              // category names stay case-sensitive, as on the desktop.
+              const cleanTags = (tags: string[]) => [...new Set(tags.map((t) => t.trim()).filter(Boolean))]
+              const remoteTags = entriesByKey(remoteList.tags, cleanTags)
+              const remoteCategories = entriesByKey(remoteList.categories, (c) => c)
+              // Feeds whose category entry was dropped as invalid
+              const droppedCategories = entriesByKey(
+                Object.fromEntries((remoteList.droppedCategoryKeys ?? []).map((k) => [k, true])),
+                (v) => v
+              )
+              // The list's tags for a row of the given type. The list has one
+              // entry per npub, which older publishes filled from the video
+              // feed, so a main Nostr feed only keeps a 'video' tag it has; a
+              // video feed always has one.
+              const withoutVideo = (tags: string[]) => tags.filter((t) => t !== 'video')
+              const tagsForRow = (type: string, listTags: string[], current: string[] = []) => {
+                if (type === 'NOSTR_VIDEO') return listTags.includes('video') ? listTags : [...listTags, 'video']
+                if (type === 'NOSTR' && !current.includes('video')) return withoutVideo(listTags)
+                return listTags
+              }
+              // Each category's color and icon: those of the first entry of that
+              // name that gives either, as the desktop picks them.
+              const remoteStyles = new Map<string, { color?: string; icon?: string }>()
+              for (const { name: rawName, color, icon } of Object.values(remoteList.categories ?? {})) {
+                const name = rawName.trim()
+                if (!name) continue
+                const found = remoteStyles.get(name)
+                if (!found || (!found.color && !found.icon && (color || icon))) remoteStyles.set(name, { color, icon })
+              }
+
+              // The user's categories by name, loaded once, and the one a list
+              // entry names, created with the list's color and icon when missing.
+              type UserCategory = Prisma.CategoryGetPayload<object>
+              let userCategories: Map<string, UserCategory> | undefined
+              let nextSortOrder = 0
+              const loadCategories = async () => {
+                if (!userCategories) {
+                  const found = await ctx.db.category.findMany({ where: { userPubkey: ctx.nostrPubkey } })
+                  userCategories = new Map(found.map((c) => [c.name, c]))
+                  nextSortOrder = Math.min(found.reduce((max, c) => Math.max(max, c.sortOrder), -1) + 1, INT4_MAX)
+                }
+                return userCategories
+              }
+              // A name matches exactly, else trimmed, so a name the web stored
+              // with spaces at its ends maps back to its own category; one it
+              // creates is trimmed.
+              const categoryIdFor = async (category: { name: string } | undefined): Promise<string | null> => {
+                const name = category?.name.trim()
+                if (!category || !name) return null
+                const categories = await loadCategories()
+                const existing = categories.get(category.name) ?? categories.get(name)
+                if (existing) return existing.id
+                const style = remoteStyles.get(name)
+                let created: UserCategory | null
+                try {
+                  created = await ctx.db.category.create({
+                    data: {
+                      userPubkey: ctx.nostrPubkey,
+                      name,
+                      color: style?.color || undefined,
+                      icon: style?.icon || undefined,
+                      // Past the Int4 maximum they share it rather than fail
+                      sortOrder: Math.min(nextSortOrder++, INT4_MAX),
+                    },
+                  })
+                } catch (e) {
+                  // A concurrent sync may have created it first
+                  created = await ctx.db.category.findFirst({ where: { userPubkey: ctx.nostrPubkey, name } })
+                  if (!created) throw e
+                }
+                categories.set(name, created)
+                return created.id
+              }
+
               // Identify new feeds from remote
               const feedsToAdd: Array<{ key: string; type: 'RSS' | 'NOSTR'; url: string; tags: string[]; category?: { name: string; color?: string; icon?: string } }> = []
               const queuedKeys = new Set<string>()
@@ -392,16 +498,15 @@ export const feedRouter = createTRPCRouter({
                   key,
                   type,
                   url,
-                  tags: remoteList.tags?.[url] || [],
-                  category: remoteList.categories?.[url],
+                  tags: remoteTags.get(key) ?? [],
+                  category: remoteCategories.get(key),
                 })
               }
               for (const rssUrl of remoteList.rss) queueFeed('RSS', rssUrl, rssKey(rssUrl))
               for (const npub of remoteList.nostr) queueFeed('NOSTR', npub, npubKey(npub))
 
-              let reviveFailed = false
+              let applyFailed = false
               if (remoteIsFresh && feedsToAdd.length > 0) {
-                const categoryIds = new Map<string, string>()
                 // Revivals batched by the tags and category they get
                 const revives = new Map<string, { tags: string[]; categoryId: string | null; feedIds: string[] }>()
                 const queueRevive = (feedId: string, tags: string[], categoryId: string | null) => {
@@ -418,45 +523,21 @@ export const feedRouter = createTRPCRouter({
                   const video = feed.type === 'NOSTR' ? revivableVideo.get(feed.key) : undefined
                   if (videoOnly && !video) continue
                   try {
-                    // Handle category if present
-                    let categoryId: string | undefined = feed.category ? categoryIds.get(feed.category.name) : undefined
-                    if (feed.category && !categoryId) {
-                      // Try to find existing category by name
-                      let category = await ctx.db.category.findFirst({
-                        where: {
-                          userPubkey: ctx.nostrPubkey,
-                          name: feed.category.name
-                        }
-                      })
-
-                      // Create category if it doesn't exist
-                      if (!category) {
-                        const maxSortOrder = await ctx.db.category.aggregate({
-                          where: { userPubkey: ctx.nostrPubkey },
-                          _max: { sortOrder: true }
-                        })
-
-                        category = await ctx.db.category.create({
-                          data: {
-                            userPubkey: ctx.nostrPubkey,
-                            name: feed.category.name,
-                            color: feed.category.color,
-                            icon: feed.category.icon,
-                            sortOrder: (maxSortOrder._max.sortOrder ?? -1) + 1
-                          }
-                        })
-                      }
-
-                      categoryId = category.id
-                      categoryIds.set(feed.category.name, category.id)
+                    let categoryId: string | null
+                    try {
+                      categoryId = await categoryIdFor(feed.category)
+                    } catch (e) {
+                      applyFailed = true
+                      console.error(`❌ Auto-sync error creating category ${feed.category?.name}:`, e)
+                      continue
                     }
 
                     // A revived row takes the list's tags and category, as a
                     // resubscribe takes the ones the user picks.
                     const deleted = videoOnly ? undefined : revivable.get(feed.key)
                     if (deleted || videoOnly) {
-                      if (deleted) queueRevive(deleted.feedId, feed.tags, categoryId ?? null)
-                      if (video) queueRevive(video.feedId, [...new Set([...feed.tags, 'video'])], categoryId ?? null)
+                      if (deleted) queueRevive(deleted.feedId, tagsForRow(deleted.feed.type, feed.tags, deleted.tags), categoryId)
+                      if (video) queueRevive(video.feedId, tagsForRow('NOSTR_VIDEO', feed.tags), categoryId)
                       continue
                     }
 
@@ -498,7 +579,7 @@ export const feedRouter = createTRPCRouter({
                       // category and read sync coverage.
                       await ctx.db.subscription.updateMany({
                         where: { userPubkey: ctx.nostrPubkey, feedId: feedRecord.id, deletedAt: { lt: remoteListAt } },
-                        data: { ...REACTIVATE_SUBSCRIPTION, tags: feed.tags, categoryId: categoryId ?? null },
+                        data: { ...REACTIVATE_SUBSCRIPTION, tags: tagsForRow(feed.type, feed.tags), categoryId },
                       })
                       await ctx.db.subscription.upsert({
                         where: {
@@ -510,7 +591,7 @@ export const feedRouter = createTRPCRouter({
                         create: {
                           userPubkey: ctx.nostrPubkey,
                           feedId: feedRecord.id,
-                          tags: feed.tags,
+                          tags: tagsForRow(feed.type, feed.tags),
                           categoryId,
                         },
                         update: {},
@@ -536,18 +617,156 @@ export const feedRouter = createTRPCRouter({
                         data: { ...REACTIVATE_SUBSCRIPTION, tags, categoryId },
                       })
                     } catch (e) {
-                      reviveFailed = true
+                      applyFailed = true
                       console.error('❌ Auto-sync error reviving feeds:', e)
                     }
                   }
                 }
               }
 
+              // Feeds already subscribed follow the list for their tags and
+              // category, by the desktop's rules. One the list lists or has tags
+              // for takes the list's tags, none without an entry, and its
+              // category; no category entry means uncategorized. When either
+              // map is full, a publish may have cut it short, so a feed without
+              // an entry in it keeps what it has. A list that leaves a map out
+              // altogether gives no feed an entry in it, as our publishers
+              // leave out an empty one.
+              // A category the list names takes the color and icon it gives.
+              // Categories no feed is in any more are kept, as the user made them.
+              //
+              // The web publishes after each edit, best effort and without
+              // retry, so an edit may not be in the list yet. A row whose tags
+              // or category the user set at or after the list's created_at
+              // keeps them, and a category the user styled since keeps its
+              // feeds and its style: the list was made without that edit, so it
+              // says nothing newer of them. organizedAt and styledAt record
+              // only such edits, not the writes of this pull or other upkeep.
+              //
+              // The list has one entry per npub, about the main Nostr feed when
+              // there is one, and our publishes list a main feed unsubscribed
+              // from as deleted. So a video feed follows the entry only when the
+              // list records the main feed as deleted or there is no main feed
+              // here at all; otherwise it keeps its own tags and category.
+              if (remoteIsFresh) {
+                try {
+                  const listedKeys = new Set([...remoteList.rss.map(rssKey), ...remoteList.nostr.map(npubKey)])
+                  const categoriesMayBeCut = Object.keys(remoteList.categories ?? {}).length >= MAX_SYNC_FEEDS
+                  const tagsMayBeCut = Object.keys(remoteList.tags ?? {}).length >= MAX_SYNC_FEEDS
+                  const editedSince = (at: Date | null | undefined) => at != null && at >= editGuardAt
+                  const notEditedSince = [{ organizedAt: null }, { organizedAt: { lt: editGuardAt } }]
+                  const categories = await loadCategories()
+                  const categoriesById = new Map([...categories.values()].map((c) => [c.id, c]))
+                  const mainKeys = new Set(allSubs.filter((s) => s.feed.type === 'NOSTR').map(subKey))
+
+                  // Changes batched by the tags and category they give
+                  const changes = new Map<string, { tags: string[]; categoryId: string | null; feedIds: string[] }>()
+                  for (const s of allSubs) {
+                    if (s.deletedAt !== null || editedSince(s.organizedAt)) continue
+                    const key = subKey(s)
+                    // The list keeps only the videos of an npub it records as deleted
+                    if (s.feed.type === 'NOSTR' && remoteDeletedNpubs.has(key)) continue
+                    if (s.feed.type === 'NOSTR_VIDEO' && mainKeys.has(key) && !remoteDeletedNpubs.has(key)) continue
+                    const listTags = remoteTags.get(key)
+                    if (!listTags && !listedKeys.has(key)) continue
+
+                    const tags = !listTags && tagsMayBeCut ? s.tags : tagsForRow(s.feed.type, listTags ?? [], s.tags)
+                    let categoryId = s.categoryId
+                    const current = s.categoryId ? categoriesById.get(s.categoryId) : undefined
+                    if (!editedSince(current?.styledAt)) {
+                      const entry = remoteCategories.get(key)
+                      if (entry) {
+                        try {
+                          categoryId = await categoryIdFor(entry)
+                        } catch (e) {
+                          applyFailed = true
+                          console.error(`❌ Auto-sync error creating category ${entry.name}:`, e)
+                          continue
+                        }
+                      } else if (listedKeys.has(key) && !categoriesMayBeCut && !droppedCategories.has(key)) {
+                        categoryId = null
+                      }
+                    }
+                    // A video feed's 'video' tag may sit anywhere among its tags
+                    const sameTags = s.feed.type === 'NOSTR_VIDEO'
+                      ? JSON.stringify(withoutVideo(tags)) === JSON.stringify(withoutVideo(s.tags)) && s.tags.includes('video')
+                      : JSON.stringify(tags) === JSON.stringify(s.tags)
+                    if (categoryId === s.categoryId && sameTags) continue
+
+                    const group = JSON.stringify([tags, categoryId])
+                    const change = changes.get(group) ?? { tags, categoryId, feedIds: [] }
+                    change.feedIds.push(s.feedId)
+                    changes.set(group, change)
+                  }
+
+                  // One query per distinct tags and category per batch of feeds,
+                  // so at most one per subscription; the user's subscriptions
+                  // bound it, as the list caps feeds and entries at MAX_SYNC_FEEDS.
+                  // The organizedAt condition keeps an edit made while this ran.
+                  for (const { tags, categoryId, feedIds } of changes.values()) {
+                    for (let i = 0; i < feedIds.length; i += REVIVE_BATCH_SIZE) {
+                      try {
+                        await ctx.db.subscription.updateMany({
+                          where: {
+                            userPubkey: ctx.nostrPubkey,
+                            feedId: { in: feedIds.slice(i, i + REVIVE_BATCH_SIZE) },
+                            deletedAt: null,
+                            OR: notEditedSince,
+                          },
+                          data: { tags, categoryId },
+                        })
+                      } catch (e) {
+                        applyFailed = true
+                        console.error('❌ Auto-sync error updating feed tags and categories:', e)
+                      }
+                    }
+                  }
+
+                  // Restyles batched by the color and icon they give
+                  const restyles = new Map<string, { color?: string; icon?: string; ids: string[] }>()
+                  // A style goes by the trimmed name, to the category of that
+                  // name, else to one whose name is that trimmed
+                  const byTrimmedName = new Map<string, UserCategory>()
+                  for (const c of categories.values()) if (!byTrimmedName.has(c.name.trim())) byTrimmedName.set(c.name.trim(), c)
+                  for (const [name, style] of remoteStyles) {
+                    const color = style.color || undefined
+                    const icon = style.icon || undefined
+                    const category = categories.get(name) ?? byTrimmedName.get(name)
+                    if ((!color && !icon) || !category || editedSince(category.styledAt)) continue
+                    if ((!color || category.color === color) && (!icon || category.icon === icon)) continue
+                    const group = JSON.stringify([color, icon])
+                    const restyle = restyles.get(group) ?? { color, icon, ids: [] }
+                    restyle.ids.push(category.id)
+                    restyles.set(group, restyle)
+                  }
+                  for (const { color, icon, ids } of restyles.values()) {
+                    for (let i = 0; i < ids.length; i += REVIVE_BATCH_SIZE) {
+                      try {
+                        await ctx.db.category.updateMany({
+                          where: {
+                            userPubkey: ctx.nostrPubkey,
+                            id: { in: ids.slice(i, i + REVIVE_BATCH_SIZE) },
+                            OR: [{ styledAt: null }, { styledAt: { lt: editGuardAt } }],
+                          },
+                          data: { ...(color && { color }), ...(icon && { icon }) },
+                        })
+                      } catch (e) {
+                        applyFailed = true
+                        console.error('❌ Auto-sync error updating category styles:', e)
+                      }
+                    }
+                  }
+                } catch (e) {
+                  applyFailed = true
+                  console.error('❌ Auto-sync error applying feed tags and categories:', e)
+                }
+              }
+
               // Update updatedAt manually to track last sync even if no feeds were added.
               // Advance the freshness watermark only for fresh events so older
               // events are rejected later and cannot roll back state, and not
-              // when a revive failed so the next sync retries the same list.
-              const advanceWatermark = remoteIsFresh && !reviveFailed
+              // when applying the list failed so the next sync retries it.
+              const advanceWatermark = remoteIsFresh && !applyFailed
               await ctx.db.userPreference.upsert({
                 where: { userPubkey: ctx.nostrPubkey },
                 create: {
@@ -648,6 +867,8 @@ export const feedRouter = createTRPCRouter({
           feed: true,
           category: true,
         },
+        // A stable order, so each publish builds the same list from the same rows
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       })
 
       return subscriptions.map(sub => ({
@@ -807,8 +1028,11 @@ export const feedRouter = createTRPCRouter({
       title: z.string().optional(),
       tags: z.array(z.string()).max(100).optional(),
       categoryId: z.string().optional().transform(v => v || null),
+      // An import of the synced subscription list, which is no edit of the user's
+      fromSync: z.boolean().optional(),
     }))
     .mutation(async ({ ctx, input }) => {
+      const organized = input.fromSync ? {} : { organizedAt: new Date() }
       // Validate input based on type
       if (input.type === 'RSS' && !input.url) {
         throw new Error('RSS feeds require a URL')
@@ -1161,7 +1385,7 @@ export const feedRouter = createTRPCRouter({
         // and this one reports it as already subscribed.
         const revived = await ctx.db.subscription.updateMany({
           where: { id: existingSubscription.id, deletedAt: { not: null } },
-          data: { ...REACTIVATE_SUBSCRIPTION, tags: subscriptionTags, categoryId: input.categoryId },
+          data: { ...REACTIVATE_SUBSCRIPTION, tags: subscriptionTags, categoryId: input.categoryId, ...organized },
         })
         if (revived.count === 0) {
           const current = await ctx.db.subscription.findUnique({ where: { id: existingSubscription.id } })
@@ -1181,6 +1405,7 @@ export const feedRouter = createTRPCRouter({
             feedId: feed.id,
             tags: subscriptionTags,
             categoryId: input.categoryId,
+            ...organized,
           },
         })
       }
@@ -1211,7 +1436,7 @@ export const feedRouter = createTRPCRouter({
           if (existingVideoSub?.deletedAt) {
             await ctx.db.subscription.updateMany({
               where: { id: existingVideoSub.id, deletedAt: { not: null } },
-              data: { ...REACTIVATE_SUBSCRIPTION, tags: videoTags, categoryId: input.categoryId },
+              data: { ...REACTIVATE_SUBSCRIPTION, tags: videoTags, categoryId: input.categoryId, ...organized },
             })
           } else if (!existingVideoSub) {
             await ctx.db.subscription.create({
@@ -1220,6 +1445,7 @@ export const feedRouter = createTRPCRouter({
                 feedId: videoFeed.id,
                 tags: videoTags,
                 categoryId: input.categoryId, // Use same category as main feed
+                ...organized,
               },
             })
           }
@@ -1275,6 +1501,7 @@ export const feedRouter = createTRPCRouter({
         },
         data: {
           tags: input.tags,
+          organizedAt: new Date(),
         },
       })
 
@@ -1849,9 +2076,11 @@ export const feedRouter = createTRPCRouter({
   // Create a new category
   createCategory: subscribedProcedure
     .input(z.object({
-      name: z.string().min(1).max(50),
+      name: z.string().trim().min(1).max(50),
       color: z.string().optional(),
       icon: z.string().optional(),
+      // An import of the synced subscription list, which is no edit of the user's
+      fromSync: z.boolean().optional(),
     }))
     .mutation(async ({ ctx, input }) => {
       // Get max sortOrder for this user
@@ -1867,6 +2096,7 @@ export const feedRouter = createTRPCRouter({
           color: input.color,
           icon: input.icon,
           sortOrder: (maxSortOrder._max.sortOrder ?? -1) + 1,
+          ...(!input.fromSync && { styledAt: new Date() }),
         },
       })
 
@@ -1877,7 +2107,7 @@ export const feedRouter = createTRPCRouter({
   updateCategory: subscribedProcedure
     .input(z.object({
       id: z.string(),
-      name: z.string().min(1).max(50).optional(),
+      name: z.string().trim().min(1).max(50).optional(),
       color: z.string().optional(),
       icon: z.string().optional(),
     }))
@@ -1891,6 +2121,7 @@ export const feedRouter = createTRPCRouter({
           ...(input.name && { name: input.name }),
           ...(input.color !== undefined && { color: input.color }),
           ...(input.icon !== undefined && { icon: input.icon }),
+          styledAt: new Date(),
         },
       })
 
@@ -1903,13 +2134,21 @@ export const feedRouter = createTRPCRouter({
       id: z.string(),
     }))
     .mutation(async ({ ctx, input }) => {
-      // Delete the category - subscriptions will have categoryId set to null (due to onDelete: SetNull)
-      await ctx.db.category.delete({
-        where: {
-          id: input.id,
-          userPubkey: ctx.nostrPubkey,
-        },
-      })
+      // Uncategorize its feeds through Prisma first, unlike onDelete: SetNull,
+      // so their organizedAt records the edit and a pull of an older
+      // subscription list does not file them under the category again.
+      await ctx.db.$transaction([
+        ctx.db.subscription.updateMany({
+          where: { userPubkey: ctx.nostrPubkey, categoryId: input.id },
+          data: { categoryId: null, organizedAt: new Date() },
+        }),
+        ctx.db.category.delete({
+          where: {
+            id: input.id,
+            userPubkey: ctx.nostrPubkey,
+          },
+        }),
+      ])
 
       return { success: true }
     }),
@@ -1957,6 +2196,7 @@ export const feedRouter = createTRPCRouter({
         },
         data: {
           categoryId: input.categoryId,
+          organizedAt: new Date(),
         },
       })
 

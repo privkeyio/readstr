@@ -1453,10 +1453,10 @@ export function FeedReader() {
 
   // Handle importing feeds from Nostr sync
   type ImportedFeed = { type: 'RSS' | 'NOSTR'; url: string; tags?: string[]; category?: { name: string; color?: string; icon?: string } }
-  const handleImportFeeds = async (feedsToImport: ImportedFeed[]) => {
+  const handleImportFeeds = async (feedsToImport: ImportedFeed[], options?: { fromSync?: boolean }) => {
     readSyncImportingRef.current++
     try {
-      await importFeeds(feedsToImport)
+      await importFeeds(feedsToImport, options?.fromSync)
     } finally {
       readSyncImportingRef.current--
       // Feeds imported before a failure are subscribed too, so check either way.
@@ -1464,7 +1464,9 @@ export function FeedReader() {
     }
   }
 
-  const importFeeds = async (feedsToImport: ImportedFeed[]) => {
+  // fromSync marks an import of the synced subscription list, which the server
+  // does not record as an edit of the user's
+  const importFeeds = async (feedsToImport: ImportedFeed[], fromSync?: boolean) => {
     // First, create a map of category names to IDs for existing categories
     const categoryMap = new Map<string, string>()
     for (const cat of categories) {
@@ -1491,6 +1493,7 @@ export function FeedReader() {
                 name: feed.category.name,
                 color: feed.category.color,
                 icon: feed.category.icon,
+                fromSync,
               })
               categoryId = newCategory.id
               categoryMap.set(feed.category.name, newCategory.id)
@@ -1507,6 +1510,7 @@ export function FeedReader() {
             url: feed.url,
             tags: feed.tags,
             categoryId,
+            fromSync,
           })
         } else {
           // For Nostr feeds, the url field contains the npub
@@ -1515,6 +1519,7 @@ export function FeedReader() {
             npub: feed.url,
             tags: feed.tags,
             categoryId,
+            fromSync,
           })
         }
       } catch (error) {
@@ -2129,7 +2134,7 @@ export function FeedReader() {
               <button
                 onClick={async () => {
                   try {
-                    await handleImportFeeds(pendingSyncImport)
+                    await handleImportFeeds(pendingSyncImport, { fromSync: true })
                   } catch {
                     // Import failed (already surfaced to the user). Keep the
                     // prompt open and the watermark unadvanced so retry works.

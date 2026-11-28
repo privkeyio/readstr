@@ -217,7 +217,7 @@ interface SettingsDialogProps {
   onChangeOrganizationMode: (mode: OrganizationMode) => void
   feeds?: Array<{ type: 'RSS' | 'NOSTR' | 'NOSTR_VIDEO'; url: string; title?: string; tags?: string[]; category?: { name: string; color?: string | null; icon?: string | null } | null }>
   userPubkey?: string
-  onImportFeeds?: (feeds: Array<{ type: 'RSS' | 'NOSTR'; url: string; tags?: string[]; category?: { name: string; color?: string; icon?: string } }>) => Promise<void>
+  onImportFeeds?: (feeds: Array<{ type: 'RSS' | 'NOSTR'; url: string; tags?: string[]; category?: { name: string; color?: string; icon?: string } }>, options?: { fromSync?: boolean }) => Promise<void>
   onFilterRulesChange?: () => void
   views?: SavedView[]
   onRenameView?: (id: string, name: string) => void
@@ -544,7 +544,7 @@ export function SettingsDialog({ isOpen, onClose, markReadBehavior, onChangeMark
     setSyncState(prev => ({ ...prev, status: 'syncing' }))
     
     try {
-      await onImportFeeds(syncState.pendingImport.toAdd)
+      await onImportFeeds(syncState.pendingImport.toAdd, { fromSync: true })
       // Advance the freshness basis now that the data is applied (only on accept,
       // null-safe, and monotonic so a stale relay event can't roll it backward).
       advanceSyncWatermarkIfFresh('readstr-subscriptions', syncState.pendingImport.createdAt)
