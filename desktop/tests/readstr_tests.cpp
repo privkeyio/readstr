@@ -22289,6 +22289,106 @@ private slots:
     // the feed's menu moves it and edits its tags, and the menus of a
     // heading and a tag rename them. A refused name keeps the dialog open
     // with why and what was typed, and Ctrl+Z undoes each change.
+    void windowMergesTwoNewCategories()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        const auto [first, second] = seedLibrary();
+        write(dir.path() + "/language", "en");
+        QTest::failOnWarning(QRegularExpression("Binding loop|qrc:/"));
+        LoadedWindow loaded(dir.path() + "/language");
+        QVERIFY(loaded.window);
+        QVERIFY(QTest::qWaitForWindowExposed(loaded.window));
+        Backend &backend = *loaded.backend;
+        Store store;
+        QVERIFY(store.open());
+        QTRY_VERIFY(sourceRow(loaded.window, "feed"));
+        const auto find = [&loaded](const QString &name) -> QObject * {
+            if (QObject *object = loaded.window->findChild<QObject *>(name))
+                return object;
+            QList<QQuickItem *> items{loaded.window->contentItem()};
+            while (!items.isEmpty()) {
+                QQuickItem *item = items.takeLast();
+                if (item->objectName() == name && item->isVisible())
+                    return item;
+                items << item->childItems();
+            }
+            return nullptr;
+        };
+        const auto rowOf = [&](const QString &kind, const char *property, const QString &value) -> QQuickItem * {
+            for (QQuickItem *row : sourceRows(loaded.window))
+                if (row->property("kind").toString() == kind && row->property(property).toString() == value)
+                    return row;
+            return nullptr;
+        };
+        const auto headings = [&] {
+            QStringList names;
+            for (QQuickItem *row : sourceRows(loaded.window))
+                if (row->property("kind").toString() == "category")
+                    names << row->property("category").toString();
+            names.sort();
+            return names;
+        };
+        const auto click = [&](QQuickItem *row, Qt::MouseButton button = Qt::LeftButton) {
+            QVERIFY(row);
+            QTest::mouseClick(loaded.window, button, {},
+                              row->mapToScene(QPointF(row->width() / 2, row->height() / 2)).toPoint());
+        };
+        const auto openMenu = [&](QQuickItem *row, const char *menuName, const char *item) {
+            QVERIFY(row);
+            click(row, Qt::RightButton);
+            QObject *menu = find(menuName);
+            QVERIFY(menu);
+            QTRY_VERIFY(menu->property("opened").toBool());
+            QVERIFY(QMetaObject::invokeMethod(find(item), "triggered"));
+            QVERIFY(QMetaObject::invokeMethod(menu, "close"));
+        };
+        QObject *categoryDialog = find("categoryDialog");
+        QVERIFY(categoryDialog);
+        auto *name = qobject_cast<QQuickItem *>(find("categoryName"));
+        QVERIFY(name);
+        const auto moveToNew = [&](const QString &title, const QString &category) {
+            QQuickItem *row = nullptr;
+            QTRY_VERIFY((row = rowOf("feed", "title", title)));
+            openMenu(row, "feedMenu", "feedMenuMove");
+            QTRY_VERIFY(categoryDialog->property("opened").toBool());
+            QObject *choice = find("categoryChoice");
+            QVERIFY(choice);
+            choice->setProperty("currentIndex", choice->property("count").toInt() - 1);
+            QTRY_VERIFY(name->isVisible());
+            name->setProperty("text", category);
+            QVERIFY(QMetaObject::invokeMethod(find("categorySave"), "clicked"));
+            QTRY_COMPARE(backend.status(), QString("Moved %1 to %2").arg(title, category));
+            QTRY_VERIFY(!categoryDialog->property("visible").toBool());
+        };
+        moveToNew("First", "Alpha");
+        moveToNew("Second", "Beta");
+        QTRY_COMPARE(headings(), (QStringList{"Alpha", "Beta"}));
+
+        // F2 starts from the name selected, so the name typed, key by key,
+        // takes its place and merges the two rather than renaming to the
+        // old name run on into the new one.
+        click(rowOf("category", "category", "Beta"));
+        QCOMPARE(backend.selectedCategory(), QString("Beta"));
+        QTest::keyClick(loaded.window, Qt::Key_F2);
+        QTRY_VERIFY(categoryDialog->property("opened").toBool());
+        QTRY_VERIFY(name->hasActiveFocus());
+        QCOMPARE(name->property("selectedText").toString(), QString("Beta"));
+        for (const char key : QByteArray("Alpha"))
+            QTest::keyClick(loaded.window, key);
+        QCOMPARE(name->property("text").toString(), QString("Alpha"));
+        QVERIFY(categoryDialog->property("merges").toBool());
+        QVERIFY(find("categoryMerges")->property("visible").toBool());
+        QTest::keyClick(loaded.window, Qt::Key_Return);
+        QTRY_VERIFY(!categoryDialog->property("visible").toBool());
+        QTRY_COMPARE(backend.status(), QString("Merged the category Beta into Alpha"));
+        QCOMPARE(store.feed(first)->category, QString("Alpha"));
+        QCOMPARE(store.feed(second)->category, QString("Alpha"));
+        QTRY_COMPARE(headings(), QStringList{"Alpha"});
+        QCOMPARE(backend.selectedCategory(), QString("Alpha"));
+    }
+
     void windowEditsCategoriesAndTags()
     {
         QTemporaryDir dir;

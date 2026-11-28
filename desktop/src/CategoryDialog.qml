@@ -157,10 +157,13 @@ Dialog {
         }
     }
 
+    // The name a rename starts from is selected, so what is typed takes its
+    // place, as F2 does elsewhere, rather than running on from it.
     onOpened: {
-        if (typing)
+        if (typing) {
+            nameField.selectAll()
             nameField.forceActiveFocus()
-        else
+        } else
             choiceBox.forceActiveFocus()
     }
 
