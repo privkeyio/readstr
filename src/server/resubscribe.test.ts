@@ -95,9 +95,25 @@ function matchDate(value: Date | null, filter: unknown): boolean {
   return true
 }
 
+function categoryMatches(category: Category, where: Where): boolean {
+  for (const [key, value] of Object.entries(where)) {
+    switch (key) {
+      case 'styledAt':
+        if (!matchDate(category.styledAt, value)) return false
+        break
+      case 'OR':
+        if (!(value as Where[]).some((w) => categoryMatches(category, w))) return false
+        break
+      default:
+        throw new Error(`fake db: unsupported subscription category where key ${key}`)
+    }
+  }
+  return true
+}
+
 // Throws on a where key it does not model, so a filter the code relies on can
 // never be silently ignored by the fake.
-function matches(row: Row, where: Where): boolean {
+function matches(row: Row, where: Where, categories: Category[] = []): boolean {
   for (const [key, value] of Object.entries(where)) {
     switch (key) {
       case 'id':
@@ -114,8 +130,18 @@ function matches(row: Row, where: Where): boolean {
         if (!matchDate(row[key], value)) return false
         break
       case 'OR':
-        if (!(value as Where[]).some((w) => matches(row, w))) return false
+        if (!(value as Where[]).some((w) => matches(row, w, categories))) return false
         break
+      case 'category': {
+        const filter = value as Where
+        if (Object.keys(filter).join() !== 'is') throw new Error('fake db: only category.is is supported')
+        if (row.categoryId === null) return false
+        // Fixtures name categories they do not create; the foreign key would
+        // make them exist, so one not created counts as never styled.
+        const category = categories.find((c) => c.id === row.categoryId) ?? ({ styledAt: null } as Category)
+        if (!categoryMatches(category, filter.is as Where)) return false
+        break
+      }
       default:
         throw new Error(`fake db: unsupported subscription where key ${key}`)
     }
@@ -244,7 +270,7 @@ function fakeDb(feeds: Feed[], rows: Row[], categories: Category[] = []) {
         return touch(row, data)
       }),
       updateMany: vi.fn(async ({ where, data }: { where: Where; data: Partial<Row> }) => {
-        const hit = rows.filter((r) => matches(r, where))
+        const hit = rows.filter((r) => matches(r, where, categories))
         for (const row of hit) touch(row, data)
         return { count: hit.length }
       }),
@@ -893,7 +919,53 @@ describe('feed.getFeeds applying a kind 30404 subscription list', () => {
       expect(rows.every((r, i) => r.tags.length === 0 && r.categoryId !== null && r.categoryId !== rows[i ^ 1]!.categoryId)).toBe(true)
       expect(db.category.findMany).toHaveBeenCalledTimes(1)
       expect(db.category.create).toHaveBeenCalledTimes(2)
-      expect(db.subscription.updateMany).toHaveBeenCalledTimes(4)
+      expect(db.subscription.updateMany).toHaveBeenCalledTimes(7)
+    })
+
+    it('keeps a feed in a category restyled here while the pull ran, and still takes the list tags', async () => {
+      const categories = [category('cat-old', 'Old'), category('cat-news', 'News')]
+      const rows = [row('feed-a'), row('feed-b', { categoryId: null })]
+      const db = fakeDb([feedA, feedB], rows, categories)
+      const updateMany = db.subscription.updateMany.getMockImplementation()!
+      db.subscription.updateMany.mockImplementation(async (args) => {
+        categories[0]!.styledAt = new Date()
+        return updateMany(args)
+      })
+      remoteList({
+        rss: [URL_A, URL_B],
+        tags: { [URL_A]: ['new'], [URL_B]: ['new'] },
+        categories: { [URL_A]: { name: 'News' }, [URL_B]: { name: 'News' } },
+      })
+
+      await sync(db)
+
+      expect(rows.map((r) => [r.feedId, r.tags, r.categoryId])).toEqual([
+        ['feed-a', ['new'], 'cat-old'],
+        ['feed-b', ['new'], 'cat-news'],
+      ])
+    })
+
+    it('does not move a feed whose category changed here while the pull ran', async () => {
+      const categories = [category('cat-old', 'Old'), category('cat-news', 'News'), category('cat-mine', 'Mine')]
+      const rows = [row('feed-a'), row('feed-b')]
+      const db = fakeDb([feedA, feedB], rows, categories)
+      const updateMany = db.subscription.updateMany.getMockImplementation()!
+      db.subscription.updateMany.mockImplementationOnce(async (args) => {
+        rows[0]!.categoryId = 'cat-mine'
+        return updateMany(args)
+      })
+      remoteList({
+        rss: [URL_A, URL_B],
+        tags: { [URL_A]: ['new'], [URL_B]: ['new'] },
+        categories: { [URL_A]: { name: 'News' }, [URL_B]: { name: 'News' } },
+      })
+
+      await sync(db)
+
+      expect(rows.map((r) => [r.feedId, r.tags, r.categoryId])).toEqual([
+        ['feed-a', ['new'], 'cat-mine'],
+        ['feed-b', ['new'], 'cat-news'],
+      ])
     })
 
     it('retries the list on the next sync when an update fails', async () => {

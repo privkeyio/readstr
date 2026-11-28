@@ -673,8 +673,10 @@ export const feedRouter = createTRPCRouter({
                   const categoriesById = new Map([...categories.values()].map((c) => [c.id, c]))
                   const mainKeys = new Set(allSubs.filter((s) => s.feed.type === 'NOSTR').map(subKey))
 
-                  // Changes batched by the tags and category they give
-                  const changes = new Map<string, { tags: string[]; categoryId: string | null; feedIds: string[] }>()
+                  // Tag changes batched by the tags they give, and category moves
+                  // by the category they leave and the one they give
+                  const tagChanges = new Map<string, { tags: string[]; feedIds: string[] }>()
+                  const moves = new Map<string, { from: string | null; to: string | null; feedIds: string[] }>()
                   for (const s of allSubs) {
                     if (s.deletedAt !== null || editedSince(s.organizedAt)) continue
                     const key = subKey(s)
@@ -707,17 +709,29 @@ export const feedRouter = createTRPCRouter({
                       : JSON.stringify(tags) === JSON.stringify(s.tags)
                     if (categoryId === s.categoryId && sameTags) continue
 
-                    const group = JSON.stringify([tags, categoryId])
-                    const change = changes.get(group) ?? { tags, categoryId, feedIds: [] }
-                    change.feedIds.push(s.feedId)
-                    changes.set(group, change)
+                    if (!sameTags) {
+                      const group = JSON.stringify(tags)
+                      const change = tagChanges.get(group) ?? { tags, feedIds: [] }
+                      change.feedIds.push(s.feedId)
+                      tagChanges.set(group, change)
+                    }
+                    if (categoryId !== s.categoryId) {
+                      const group = JSON.stringify([s.categoryId, categoryId])
+                      const move = moves.get(group) ?? { from: s.categoryId, to: categoryId, feedIds: [] }
+                      move.feedIds.push(s.feedId)
+                      moves.set(group, move)
+                    }
                   }
 
-                  // One query per distinct tags and category per batch of feeds,
-                  // so at most one per subscription; the user's subscriptions
-                  // bound it, as the list caps feeds and entries at MAX_SYNC_FEEDS.
+                  // One query per distinct tags, and one per distinct pair of
+                  // categories moved from and to, per batch of feeds, so at most
+                  // two per subscription; the user's subscriptions bound it, as
+                  // the list caps feeds and entries at MAX_SYNC_FEEDS.
                   // The organizedAt condition keeps an edit made while this ran.
-                  for (const { tags, categoryId, feedIds } of changes.values()) {
+                  // A move also needs the feed still in the category it was
+                  // decided from, and that category not styled since, so a
+                  // rename or restyle made while this ran keeps its feeds.
+                  for (const { tags, feedIds } of tagChanges.values()) {
                     for (let i = 0; i < feedIds.length; i += REVIVE_BATCH_SIZE) {
                       try {
                         await ctx.db.subscription.updateMany({
@@ -727,11 +741,33 @@ export const feedRouter = createTRPCRouter({
                             deletedAt: null,
                             OR: notEditedSince,
                           },
-                          data: { tags, categoryId },
+                          data: { tags },
                         })
                       } catch (e) {
                         applyFailed = true
-                        console.error('❌ Auto-sync error updating feed tags and categories:', e)
+                        console.error('❌ Auto-sync error updating feed tags:', e)
+                      }
+                    }
+                  }
+                  for (const { from, to, feedIds } of moves.values()) {
+                    for (let i = 0; i < feedIds.length; i += REVIVE_BATCH_SIZE) {
+                      try {
+                        await ctx.db.subscription.updateMany({
+                          where: {
+                            userPubkey: ctx.nostrPubkey,
+                            feedId: { in: feedIds.slice(i, i + REVIVE_BATCH_SIZE) },
+                            deletedAt: null,
+                            OR: notEditedSince,
+                            categoryId: from,
+                            ...(from !== null && {
+                              category: { is: { OR: [{ styledAt: null }, { styledAt: { lt: editGuardAt } }] } },
+                            }),
+                          },
+                          data: { categoryId: to },
+                        })
+                      } catch (e) {
+                        applyFailed = true
+                        console.error('❌ Auto-sync error updating feed categories:', e)
                       }
                     }
                   }
