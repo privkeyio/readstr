@@ -37,6 +37,9 @@ export interface SubscriptionList {
   tags?: Record<string, string[]> // Optional: tags per feed (feedUrl -> tags)
   categories?: Record<string, { name: string; color?: string; icon?: string }> // Optional: category info per feed (feedUrl -> category)
   deleted?: string[] // Feeds that were explicitly removed (URLs or npubs)
+  // Set by parsing only, never published: keys whose category entry was
+  // dropped as invalid, so a pull keeps those feeds' categories.
+  droppedCategoryKeys?: string[]
   lastUpdated?: number // Unix timestamp
 }
 
@@ -53,7 +56,7 @@ export interface ReadStatusList {
 // over the cap during selection so an oversized payload is never parsed. It
 // comfortably covers an honest max-size read-status list (~100k short guids).
 export const MAX_CONTENT_BYTES = 8 * 1024 * 1024 // max raw event.content length before parsing
-const MAX_SYNC_FEEDS = 5000 // max rss/nostr/deleted entries, and tags/categories keys
+export const MAX_SYNC_FEEDS = 5000 // max rss/nostr/deleted entries, and tags/categories keys
 export const MAX_READ_ITEMS = 100000 // max read itemGuids
 const MAX_URL_LEN = 2048 // max length of a feed URL / npub
 const SYNC_QUERY_TIMEOUT_MS = 8000 // max time to wait for relays when fetching sync events
@@ -61,13 +64,21 @@ export const MAX_GUID_LEN = 256 // max length of a read-status itemGuid
 const MAX_TAGS_PER_FEED = 100 // max tags attached to a single feed
 const MAX_VIEWS_SYNC = 100 // max saved views accepted from a relay payload
 
+// Postgres text cannot hold NUL, so a name with one would fail every write of
+// it, and other C0 controls are no names either: those tags and category
+// entries are dropped rather than the whole list.
+const hasControlChar = (s: string) => {
+  for (let i = 0; i < s.length; i++) if (s.charCodeAt(i) < 0x20) return true
+  return false
+}
+
 const subscriptionListSchema: z.ZodType<SubscriptionList> = z.object({
   rss: z.array(z.string().max(MAX_URL_LEN)).max(MAX_SYNC_FEEDS),
   nostr: z.array(z.string().max(MAX_URL_LEN)).max(MAX_SYNC_FEEDS),
   tags: z
     .record(
       z.string().max(MAX_URL_LEN),
-      z.array(z.string().max(256)).max(MAX_TAGS_PER_FEED)
+      z.array(z.string().max(256)).max(MAX_TAGS_PER_FEED).transform(tags => tags.filter(t => !hasControlChar(t)))
     )
     .refine(o => Object.keys(o).length <= MAX_SYNC_FEEDS, 'too many tag entries')
     .optional(),
@@ -84,6 +95,15 @@ const subscriptionListSchema: z.ZodType<SubscriptionList> = z.object({
     .optional(),
   deleted: z.array(z.string().max(MAX_URL_LEN)).max(MAX_SYNC_FEEDS).optional(),
   lastUpdated: z.number().int().nonnegative().optional(),
+}).transform(({ categories, ...list }) => {
+  if (!categories) return list
+  const kept: NonNullable<SubscriptionList['categories']> = {}
+  const droppedCategoryKeys: string[] = []
+  for (const [key, c] of Object.entries(categories)) {
+    if ([c.name, c.color ?? '', c.icon ?? ''].some(hasControlChar)) droppedCategoryKeys.push(key)
+    else kept[key] = c
+  }
+  return { ...list, categories: kept, ...(droppedCategoryKeys.length > 0 && { droppedCategoryKeys }) }
 })
 
 // zod's string max counts code points, but both apps measure guids in UTF-16
@@ -505,61 +525,52 @@ export function buildSubscriptionListFromFeeds(
   const deleted: string[] = []
   const tags: Record<string, string[]> = {}
   const categories: Record<string, { name: string; color?: string; icon?: string }> = {}
-  
+  const setOrganization = (key: string, feedTags: string[] | undefined, category: typeof feeds[number]['category']) => {
+    if (feedTags && feedTags.length > 0) tags[key] = feedTags
+    else delete tags[key]
+    if (category) {
+      categories[key] = {
+        name: category.name,
+        color: category.color || undefined,
+        icon: category.icon || undefined,
+      }
+    } else {
+      delete categories[key]
+    }
+  }
+
+  // The main and the video feed of an npub share one entry. It describes the
+  // active main feed, or the active video feed when there is none, without the
+  // 'video' tag every video feed carries; a pull adds that back to video feeds.
+  const nostrKey = (url: string) => url.match(/npub\w+/)?.[0] || url
+  const mainFeeds = feeds.filter((f) => f.type === 'NOSTR')
+  const mainNpubs = new Set(mainFeeds.map((f) => nostrKey(f.url)))
+  const activeMainNpubs = new Set(mainFeeds.filter((f) => !f.deletedAt).map((f) => nostrKey(f.url)))
+
   for (const feed of feeds) {
-    const identifier = feed.type === 'RSS' ? feed.url : 
-      (feed.url.match(/npub\w+/)?.[0] || feed.url)
-    
-    // Track deleted feeds
+    const identifier = feed.type === 'RSS' ? feed.url : nostrKey(feed.url)
+
+    // Track deleted feeds. A deleted npub means its main feed was dropped, so
+    // a dropped video feed only counts when there is no main feed.
     if (feed.deletedAt) {
-      deleted.push(identifier)
+      if (feed.type !== 'NOSTR_VIDEO' || !mainNpubs.has(identifier)) deleted.push(identifier)
       continue
     }
-    
+
     if (feed.type === 'RSS') {
       rss.push(feed.url)
-      if (feed.tags && feed.tags.length > 0) {
-        tags[feed.url] = feed.tags
-      }
-      if (feed.category) {
-        categories[feed.url] = {
-          name: feed.category.name,
-          color: feed.category.color || undefined,
-          icon: feed.category.icon || undefined,
-        }
-      }
-    } else if (feed.type === 'NOSTR' || feed.type === 'NOSTR_VIDEO') {
-      // Extract npub from URL if it's a profile URL
-      const npubMatch = feed.url.match(/npub\w+/)
-      if (npubMatch) {
-        nostr.push(npubMatch[0])
-        if (feed.tags && feed.tags.length > 0) {
-          tags[npubMatch[0]] = feed.tags
-        }
-        if (feed.category) {
-          categories[npubMatch[0]] = {
-            name: feed.category.name,
-            color: feed.category.color || undefined,
-            icon: feed.category.icon || undefined,
-          }
-        }
-      } else {
-        // Store the URL as-is if it's not an npub-based URL
-        nostr.push(feed.url)
-        if (feed.tags && feed.tags.length > 0) {
-          tags[feed.url] = feed.tags
-        }
-        if (feed.category) {
-          categories[feed.url] = {
-            name: feed.category.name,
-            color: feed.category.color || undefined,
-            icon: feed.category.icon || undefined,
-          }
-        }
+      setOrganization(feed.url, feed.tags, feed.category)
+    } else if (feed.type === 'NOSTR') {
+      nostr.push(identifier)
+      setOrganization(identifier, feed.tags, feed.category)
+    } else if (feed.type === 'NOSTR_VIDEO') {
+      nostr.push(identifier)
+      if (!activeMainNpubs.has(identifier)) {
+        setOrganization(identifier, feed.tags?.filter((t) => t !== 'video'), feed.category)
       }
     }
   }
-  
+
   return { 
     rss, 
     nostr, 

@@ -71,6 +71,10 @@ model Subscription {
     // may have marked items unread on purpose. Resubscribing a soft-deleted
     // subscription clears it, so the resubscribed feed gets the list again.
     readListAppliedAt DateTime?
+    // When the user last set this feed's tags or category, or null. Only such
+    // edits set it, so a pulled subscription list (kind 30404) older than it
+    // leaves them alone; unlike updatedAt, upkeep writes and pulls keep it.
+    organizedAt DateTime?
 
     // Relations
     feed     Feed      @relation(fields: [feedId], references: [id], onDelete: Cascade)
@@ -93,6 +97,10 @@ model Category {
     sortOrder  Int      @default(0) // For custom ordering
     createdAt  DateTime @default(now())
     updatedAt  DateTime @updatedAt
+    // When the user last created, renamed or restyled it, or null. A pulled
+    // subscription list older than it keeps its feeds and style; reorders and
+    // pulls do not set it.
+    styledAt   DateTime?
     
     // Relations
     subscriptions Subscription[]

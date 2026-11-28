@@ -217,13 +217,15 @@ interface SettingsDialogProps {
   onChangeOrganizationMode: (mode: OrganizationMode) => void
   feeds?: Array<{ type: 'RSS' | 'NOSTR' | 'NOSTR_VIDEO'; url: string; title?: string; tags?: string[]; category?: { name: string; color?: string | null; icon?: string | null } | null }>
   userPubkey?: string
-  onImportFeeds?: (feeds: Array<{ type: 'RSS' | 'NOSTR'; url: string; tags?: string[]; category?: { name: string; color?: string; icon?: string } }>) => Promise<void>
+  onImportFeeds?: (feeds: Array<{ type: 'RSS' | 'NOSTR'; url: string; tags?: string[]; category?: { name: string; color?: string; icon?: string } }>, options?: { fromSync?: boolean }) => Promise<void>
   onFilterRulesChange?: () => void
   views?: SavedView[]
   onRenameView?: (id: string, name: string) => void
   onDeleteView?: (id: string) => void
   onMoveView?: (index: number, direction: -1 | 1) => void
   onReadSyncChange?: (enabled: boolean) => void
+  // A rename, restyle or delete changes the categories the subscription list carries
+  onCategoriesChange?: () => void
 }
 
 // Default category colors/icons
@@ -240,7 +242,7 @@ const CATEGORY_COLORS = [
 
 const CATEGORY_ICONS = ['📁', '📰', '🎬', '🎵', '💼', '🎮', '📚', '🔬', '💡', '🌍', '⚡', '🎯']
 
-export function SettingsDialog({ isOpen, onClose, markReadBehavior, onChangeMarkReadBehavior, layoutMode, onChangeLayoutMode, organizationMode, onChangeOrganizationMode, feeds = [], userPubkey, onImportFeeds, onFilterRulesChange, views = [], onRenameView, onDeleteView, onMoveView, onReadSyncChange }: SettingsDialogProps) {
+export function SettingsDialog({ isOpen, onClose, markReadBehavior, onChangeMarkReadBehavior, layoutMode, onChangeLayoutMode, organizationMode, onChangeOrganizationMode, feeds = [], userPubkey, onImportFeeds, onFilterRulesChange, views = [], onRenameView, onDeleteView, onMoveView, onReadSyncChange, onCategoriesChange }: SettingsDialogProps) {
   const { user, canSign, signEventOrThrow } = useNostrAuth()
   const { readingPrefs, setReadingPref, resetReading } = useTheme()
   const { config: aiConfig, setConfig: setAiConfig } = useAiConfig()
@@ -405,6 +407,7 @@ export function SettingsDialog({ isOpen, onClose, markReadBehavior, onChangeMark
       void utils.feed.getCategories.invalidate()
       setEditingCategory(null)
       setCategoryError('')
+      onCategoriesChange?.()
     },
     onError: (error) => {
       setCategoryError(error.message)
@@ -414,6 +417,7 @@ export function SettingsDialog({ isOpen, onClose, markReadBehavior, onChangeMark
   const deleteCategoryMutation = api.feed.deleteCategory.useMutation({
     onSuccess: () => {
       void utils.feed.getCategories.invalidate()
+      onCategoriesChange?.()
     },
   })
 
@@ -544,7 +548,7 @@ export function SettingsDialog({ isOpen, onClose, markReadBehavior, onChangeMark
     setSyncState(prev => ({ ...prev, status: 'syncing' }))
     
     try {
-      await onImportFeeds(syncState.pendingImport.toAdd)
+      await onImportFeeds(syncState.pendingImport.toAdd, { fromSync: true })
       // Advance the freshness basis now that the data is applied (only on accept,
       // null-safe, and monotonic so a stale relay event can't roll it backward).
       advanceSyncWatermarkIfFresh('readstr-subscriptions', syncState.pendingImport.createdAt)
