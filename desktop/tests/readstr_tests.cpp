@@ -19970,6 +19970,39 @@ private slots:
                               {"ftp://far.invalid/i", QJsonObject{{"name", "Art"}, {"color", "#00ff00"}}}}));
     }
 
+    // A style changed here goes to the local entries of another stored
+    // name that cleans the same too, so the old style does not come back
+    // from them; a category not changed here keeps its own.
+    void syncGivesAnEditedStyleToLocalEntriesOfTheSameCleanName()
+    {
+        const qint64 now = 1800000000;
+        Feed spaced, renamed, other;
+        spaced.url = "https://spaced.invalid/feed";
+        spaced.category = "A  B";
+        spaced.categoryColor = "#0000ff";
+        renamed.url = "https://renamed.invalid/feed";
+        renamed.category = "A B";
+        renamed.styleEdit = 1;
+        other.url = "https://other.invalid/feed";
+        other.category = "Tech";
+        other.categoryColor = "#ff0000";
+        const QJsonObject remote{
+            {"rss", QJsonArray{spaced.url, renamed.url, other.url}},
+            {"nostr", QJsonArray()},
+            {"categories",
+             QJsonObject{{spaced.url, QJsonObject{{"name", "A  B"}, {"color", "#0000ff"}}},
+                         {renamed.url, QJsonObject{{"name", "Old"}}},
+                         {other.url, QJsonObject{{"name", "Tech"}, {"color", "#ff0000"}}}}}};
+        const auto built = Sync::subscriptionsContent({spaced, renamed, other},
+                                                      QString::fromUtf8(QJsonDocument(remote).toJson()), 0, now);
+        QVERIFY(built);
+        const QJsonObject categories = QJsonDocument::fromJson(built->toUtf8()).object().value("categories").toObject();
+        QCOMPARE(categories,
+                 (QJsonObject{{spaced.url, QJsonObject{{"name", "A  B"}}},
+                              {renamed.url, QJsonObject{{"name", "A  B"}}},
+                              {other.url, QJsonObject{{"name", "Tech"}, {"color", "#ff0000"}}}}));
+    }
+
     // A feed whose address is past what the web app takes is left out of
     // the list, the rest still published, and the dialog says so.
     void syncSaysWhichFeedsAreTooLongToPublish()

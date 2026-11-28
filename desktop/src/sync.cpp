@@ -1237,10 +1237,22 @@ std::optional<QString> subscriptionsContent(const QList<Feed> &feeds, const QStr
     // Feeds listed, and local feeds kept off the list.
     QSet<QString> listed, kept;
     QStringList deleted;
-    // The styles changed here, by cleaned name, which the entries carried
-    // below of the same category take too, so that stylesByName() finds no
-    // other once the list is back.
+    // The styles changed here, by cleaned name, which every entry of the
+    // same category takes too, local or carried, so that stylesByName()
+    // finds no other once the list is back.
     QHash<QString, QJsonObject> editedStyles;
+    const auto withEditedStyle = [&](QJsonObject category) {
+        const auto edited = isString(category.value("name"), 256)
+            ? editedStyles.constFind(FeedParser::cleanText(category.value("name").toString()))
+            : editedStyles.cend();
+        if (edited != editedStyles.cend()) {
+            category.remove("color");
+            category.remove("icon");
+            for (auto it = edited->begin(); it != edited->end(); ++it)
+                category.insert(it.key(), it.value());
+        }
+        return category;
+    };
     if (tooLong)
         *tooLong = 0;
     for (const Feed &feed : feeds) {
@@ -1331,6 +1343,8 @@ std::optional<QString> subscriptionsContent(const QList<Feed> &feeds, const QStr
         category.insert("name", web.isEmpty() ? name : web.value("name").toString());
         categories.insert(feed.url, category);
     }
+    for (auto it = categories.begin(); it != categories.end(); ++it)
+        it.value() = withEditedStyle(it.value().toObject());
     // What the last list holds that is not here: kept when this machine
     // cannot follow it or keeps it off the list, and marked deleted when it
     // could follow it.
@@ -1358,19 +1372,8 @@ std::optional<QString> subscriptionsContent(const QList<Feed> &feeds, const QStr
         Carried item{entry, author, QJsonValue::Undefined, QJsonValue::Undefined};
         if (const auto fitting = tagsFitting(remoteTags.value(entry)); fitting && !fitting->isEmpty())
             item.tags = *fitting;
-        if (const QJsonValue value = remoteCategories.value(entry); value.isObject()) {
-            QJsonObject category = value.toObject();
-            const auto edited = isString(category.value("name"), 256)
-                ? editedStyles.constFind(FeedParser::cleanText(category.value("name").toString()))
-                : editedStyles.cend();
-            if (edited != editedStyles.cend()) {
-                category.remove("color");
-                category.remove("icon");
-                for (auto it = edited->begin(); it != edited->end(); ++it)
-                    category.insert(it.key(), it.value());
-            }
-            item.category = category;
-        }
+        if (const QJsonValue value = remoteCategories.value(entry); value.isObject())
+            item.category = withEditedStyle(value.toObject());
         carried << item;
     };
     for (const QJsonValue &entry : list.value("rss").toArray())
