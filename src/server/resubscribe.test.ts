@@ -401,7 +401,14 @@ describe('feed category mutations', () => {
 
 describe('feed.getFeeds applying a kind 30404 subscription list', () => {
   function remoteList(
-    list: { rss?: string[]; nostr?: string[]; deleted?: string[]; tags?: Record<string, string[]>; categories?: Record<string, { name: string }> },
+    list: {
+      rss?: string[]
+      nostr?: string[]
+      deleted?: string[]
+      tags?: Record<string, string[]>
+      categories?: Record<string, { name: string }>
+      droppedCategoryKeys?: string[]
+    },
     createdAt: number = LIST_AT,
   ) {
     vi.mocked(fetchSubscriptionListFromServer).mockResolvedValue({
@@ -411,6 +418,15 @@ describe('feed.getFeeds applying a kind 30404 subscription list', () => {
     })
   }
   const sync = (db: unknown) => feedRouter.createCaller(ctx(db)).getFeeds({ forceSync: true })
+  function keepPrefs(db: ReturnType<typeof fakeDb>) {
+    const state: { prefs: Record<string, unknown> | null } = { prefs: null }
+    db.userPreference.findUnique.mockImplementation(async () => state.prefs as never)
+    db.userPreference.upsert.mockImplementation(async (args: { create?: object; update: object }) => {
+      state.prefs = state.prefs ? { ...state.prefs, ...args.update } : { ...args.create }
+      return args
+    })
+    return state
+  }
 
   it('reactivates a feed unsubscribed before the list was published', async () => {
     const rows = [row('feed-a', { deletedAt: new Date('2026-11-10T00:00:00Z') })]
@@ -884,6 +900,7 @@ describe('feed.getFeeds applying a kind 30404 subscription list', () => {
       const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
       const rows = [row('feed-a')]
       const db = fakeDb([feedA], rows)
+      const state = keepPrefs(db)
       db.subscription.updateMany.mockImplementationOnce(async () => { throw new Error('connection reset') })
       remoteList({ rss: [URL_A], tags: { [URL_A]: ['t'] } })
 
@@ -891,7 +908,12 @@ describe('feed.getFeeds applying a kind 30404 subscription list', () => {
 
       expect(errors).toHaveBeenCalled()
       expect(rows[0]).toMatchObject({ tags: ['old'] })
-      expect(db.userPreference.upsert.mock.calls[0]![0]).not.toHaveProperty('update.lastSubscriptionSyncCreatedAt')
+      expect(state.prefs).not.toHaveProperty('lastSubscriptionSyncCreatedAt')
+
+      await sync(db)
+
+      expect(rows[0]).toMatchObject({ tags: ['t'] })
+      expect(state.prefs).toMatchObject({ lastSubscriptionSyncCreatedAt: BigInt(LIST_AT) })
     })
   })
 
@@ -899,15 +921,6 @@ describe('feed.getFeeds applying a kind 30404 subscription list', () => {
     const BRIDGE = `https://bridge.example/${NPUB}/rss`
     const subOfType = (feeds: Feed[], rows: Row[], type: Feed['type']) =>
       rows.find((r) => feeds.find((f) => f.id === r.feedId)?.type === type)
-    function keepPrefs(db: ReturnType<typeof fakeDb>) {
-      const state: { prefs: Record<string, unknown> | null } = { prefs: null }
-      db.userPreference.findUnique.mockImplementation(async () => state.prefs as never)
-      db.userPreference.upsert.mockImplementation(async (args: { create?: object; update: object }) => {
-        state.prefs = state.prefs ? { ...state.prefs, ...args.update } : { ...args.create }
-        return args
-      })
-      return state
-    }
 
     it.each([
       ['main first', ['NOSTR', 'NOSTR_VIDEO'] as const],
@@ -1181,24 +1194,31 @@ describe('feed.getFeeds applying a kind 30404 subscription list', () => {
 
     it('does not count a pull of its own as an edit, nor a category it creates or restyles', async () => {
       const categories = [category('cat-news', 'News')]
-      const rows = [row('feed-a')]
-      const db = fakeDb([feedA], rows, categories)
+      const rows = [row('feed-a'), row('feed-b')]
+      const db = fakeDb([feedA, feedB], rows, categories)
       remoteList({
-        rss: [URL_A],
+        rss: [URL_A, URL_B],
         tags: { [URL_A]: ['t'] },
-        categories: { [URL_A]: { name: 'News', color: '#f00' }, [URL_B]: { name: 'Fresh' } } as never,
+        categories: { [URL_A]: { name: 'News', color: '#f00' }, [URL_B]: { name: 'Fresh', color: '#0f0' } } as never,
       })
 
       await sync(db)
 
-      expect(rows[0]).toMatchObject({ tags: ['t'], categoryId: 'cat-news', organizedAt: null })
-      expect(categories).toMatchObject([{ color: '#f00', styledAt: null }])
+      expect(categories).toMatchObject([
+        { name: 'News', color: '#f00', styledAt: null },
+        { name: 'Fresh', color: '#0f0', styledAt: null },
+      ])
+      expect(rows.map((r) => [r.tags, r.categoryId, r.organizedAt])).toEqual([
+        [['t'], 'cat-news', null],
+        [[], categories[1]!.id, null],
+      ])
     })
 
     it('retries the list on the next sync when a category for a revived feed cannot be created', async () => {
       const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const categories: Category[] = []
       const rows = [row('feed-a', { deletedAt: BEFORE })]
-      const db = fakeDb([feedA], rows)
+      const db = fakeDb([feedA], rows, categories)
       const state = keepPrefs(db)
       db.category.create.mockImplementationOnce(async () => { throw new Error('connection reset') })
       remoteList({ rss: [URL_A], categories: { [URL_A]: { name: 'News' } } })
@@ -1208,6 +1228,73 @@ describe('feed.getFeeds applying a kind 30404 subscription list', () => {
       expect(errors).toHaveBeenCalled()
       expect(rows[0]).toMatchObject({ deletedAt: BEFORE })
       expect(state.prefs).not.toHaveProperty('lastSubscriptionSyncCreatedAt')
+
+      await sync(db)
+
+      expect(categories).toMatchObject([{ name: 'News' }])
+      expect(rows[0]).toMatchObject({ deletedAt: null, categoryId: categories[0]!.id })
+      expect(state.prefs).toMatchObject({ lastSubscriptionSyncCreatedAt: BigInt(LIST_AT) })
+    })
+
+    it('retries the list on the next sync when adding a feed fails', async () => {
+      const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const feeds: Feed[] = []
+      const rows: Row[] = []
+      const db = fakeDb(feeds, rows)
+      const state = keepPrefs(db)
+      db.feed.create.mockImplementationOnce(async () => { throw new Error('connection reset') })
+      remoteList({ rss: [URL_A], tags: { [URL_A]: ['t'] } })
+
+      await sync(db)
+
+      expect(errors).toHaveBeenCalled()
+      expect(rows).toEqual([])
+      expect(state.prefs).not.toHaveProperty('lastSubscriptionSyncCreatedAt')
+
+      await sync(db)
+
+      expect(rows).toMatchObject([{ feedId: feeds[0]!.id, tags: ['t'] }])
+      expect(state.prefs).toMatchObject({ lastSubscriptionSyncCreatedAt: BigInt(LIST_AT) })
+    })
+
+    it('keeps an edit made while the list was being fetched, of a list dated ahead of this clock', async () => {
+      const rows = [row('feed-a')]
+      const db = fakeDb([feedA], rows)
+      const wait = () => new Promise((resolve) => setTimeout(resolve, 5))
+      vi.mocked(fetchSubscriptionListFromServer).mockImplementation(async () => {
+        await wait()
+        Object.assign(rows[0]!, { tags: ['mine'], organizedAt: new Date() })
+        await wait()
+        return { success: true, data: { rss: [URL_A], nostr: [], tags: { [URL_A]: ['remote'] }, categories: {} } as never, createdAt: Math.floor(Date.now() / 1000) + 300 }
+      })
+
+      await sync(db)
+
+      expect(rows[0]).toMatchObject({ tags: ['mine'], categoryId: 'cat-old' })
+    })
+
+    it('keeps the category of a feed the category map leaves out when entries dropped as invalid fill it', async () => {
+      const categories: Record<string, { name: string }> = {}
+      for (let i = 0; i < 4999; i++) categories[`https://x${i}.example/feed.xml`] = { name: 'Other' }
+      const rows = [row('feed-a', { tags: [] })]
+      const db = fakeDb([feedA], rows, [category('cat-old', 'Old')])
+      remoteList({ rss: [URL_A], categories, droppedCategoryKeys: ['https://bad.example/feed.xml'] })
+
+      await sync(db)
+
+      expect(rows[0]).toMatchObject({ categoryId: 'cat-old' })
+    })
+
+    it('styles the category a feed is filed under when names differ only by spaces at their ends', async () => {
+      const categories = [category('cat-sw', ' Work'), category('cat-w', 'Work')]
+      const rows = [row('feed-a', { tags: [] })]
+      const db = fakeDb([feedA], rows, categories)
+      remoteList({ rss: [URL_A], categories: { [URL_A]: { name: ' Work', color: '#0f0' } } as never })
+
+      await sync(db)
+
+      expect(rows[0]).toMatchObject({ categoryId: 'cat-sw' })
+      expect(categories.map((c) => [c.id, c.color])).toEqual([['cat-sw', '#0f0'], ['cat-w', null]])
     })
   })
 

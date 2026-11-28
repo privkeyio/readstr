@@ -224,6 +224,8 @@ interface SettingsDialogProps {
   onDeleteView?: (id: string) => void
   onMoveView?: (index: number, direction: -1 | 1) => void
   onReadSyncChange?: (enabled: boolean) => void
+  // A rename, restyle or delete changes the categories the subscription list carries
+  onCategoriesChange?: () => void
 }
 
 // Default category colors/icons
@@ -240,7 +242,7 @@ const CATEGORY_COLORS = [
 
 const CATEGORY_ICONS = ['📁', '📰', '🎬', '🎵', '💼', '🎮', '📚', '🔬', '💡', '🌍', '⚡', '🎯']
 
-export function SettingsDialog({ isOpen, onClose, markReadBehavior, onChangeMarkReadBehavior, layoutMode, onChangeLayoutMode, organizationMode, onChangeOrganizationMode, feeds = [], userPubkey, onImportFeeds, onFilterRulesChange, views = [], onRenameView, onDeleteView, onMoveView, onReadSyncChange }: SettingsDialogProps) {
+export function SettingsDialog({ isOpen, onClose, markReadBehavior, onChangeMarkReadBehavior, layoutMode, onChangeLayoutMode, organizationMode, onChangeOrganizationMode, feeds = [], userPubkey, onImportFeeds, onFilterRulesChange, views = [], onRenameView, onDeleteView, onMoveView, onReadSyncChange, onCategoriesChange }: SettingsDialogProps) {
   const { user, canSign, signEventOrThrow } = useNostrAuth()
   const { readingPrefs, setReadingPref, resetReading } = useTheme()
   const { config: aiConfig, setConfig: setAiConfig } = useAiConfig()
@@ -405,6 +407,7 @@ export function SettingsDialog({ isOpen, onClose, markReadBehavior, onChangeMark
       void utils.feed.getCategories.invalidate()
       setEditingCategory(null)
       setCategoryError('')
+      onCategoriesChange?.()
     },
     onError: (error) => {
       setCategoryError(error.message)
@@ -414,6 +417,7 @@ export function SettingsDialog({ isOpen, onClose, markReadBehavior, onChangeMark
   const deleteCategoryMutation = api.feed.deleteCategory.useMutation({
     onSuccess: () => {
       void utils.feed.getCategories.invalidate()
+      onCategoriesChange?.()
     },
   })
 

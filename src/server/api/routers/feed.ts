@@ -330,6 +330,8 @@ export const feedRouter = createTRPCRouter({
           const syncThreshold = new Date(Date.now() - SYNC_INTERVAL)
 
           if (!lastSync || lastSync < syncThreshold || input?.forceSync === true) {
+            // Sampled before the fetch, so an edit made while it ran counts as newer
+            const pullStartedAt = Date.now()
             // Use default relays for sync
             const remoteResult = await fetchSubscriptionListFromServer(ctx.nostrPubkey)
             // created_at comes from a relay; the fetch already skips invalid or
@@ -355,7 +357,7 @@ export const feedRouter = createTRPCRouter({
               const remoteListAt = new Date((remoteCreatedAt ?? 0) * 1000)
               // A list dated ahead of this server's clock by an allowed skew
               // says nothing of edits made here before its created_at.
-              const editGuardAt = new Date(Math.min(remoteListAt.getTime(), Date.now()))
+              const editGuardAt = new Date(Math.min(remoteListAt.getTime(), pullStartedAt))
 
               const allSubs: SubscriptionWithFeed[] = await ctx.db.subscription.findMany({
                 where: { userPubkey: ctx.nostrPubkey },
@@ -434,15 +436,14 @@ export const feedRouter = createTRPCRouter({
                 if (type === 'NOSTR' && !current.includes('video')) return withoutVideo(listTags)
                 return listTags
               }
-              // Each category's color and icon: those of the first entry of that
-              // name that gives either, as the desktop picks them.
-              const remoteStyles = new Map<string, { color?: string; icon?: string }>()
-              for (const { name: rawName, color, icon } of Object.values(remoteList.categories ?? {})) {
-                const name = rawName.trim()
-                if (!name) continue
-                const found = remoteStyles.get(name)
-                if (!found || (!found.color && !found.icon && (color || icon))) remoteStyles.set(name, { color, icon })
+              // Each category's color and icon: those of the first entry naming
+              // it that gives either, as the desktop picks them.
+              type Style = { color?: string; icon?: string }
+              const pickStyle = <K>(styles: Map<K, Style>, key: K, { color, icon }: Style) => {
+                const found = styles.get(key)
+                if (!found || (!found.color && !found.icon && (color || icon))) styles.set(key, { color, icon })
               }
+              const remoteCategoryEntries = Object.values(remoteList.categories ?? {}).filter((c) => c.name.trim())
 
               // The user's categories by name, loaded once, and the one a list
               // entry names, created with the list's color and icon when missing.
@@ -460,13 +461,24 @@ export const feedRouter = createTRPCRouter({
               // A name matches exactly, else trimmed, so a name the web stored
               // with spaces at its ends maps back to its own category; one it
               // creates is trimmed.
+              const findCategory = (categories: Map<string, UserCategory>, rawName: string) =>
+                categories.get(rawName) ?? categories.get(rawName.trim())
+              // A created name is trimmed, so the entries naming it are those of
+              // that trimmed name that name no loaded category exactly.
+              let newCategoryStyles: Map<string, Style> | undefined
               const categoryIdFor = async (category: { name: string } | undefined): Promise<string | null> => {
                 const name = category?.name.trim()
                 if (!category || !name) return null
                 const categories = await loadCategories()
-                const existing = categories.get(category.name) ?? categories.get(name)
+                const existing = findCategory(categories, category.name)
                 if (existing) return existing.id
-                const style = remoteStyles.get(name)
+                if (!newCategoryStyles) {
+                  newCategoryStyles = new Map()
+                  for (const entry of remoteCategoryEntries) {
+                    if (entry.name === entry.name.trim() || !categories.has(entry.name)) pickStyle(newCategoryStyles, entry.name.trim(), entry)
+                  }
+                }
+                const style = newCategoryStyles.get(name)
                 let created: UserCategory | null
                 try {
                   created = await ctx.db.category.create({
@@ -598,6 +610,7 @@ export const feedRouter = createTRPCRouter({
                       })
                     }
                   } catch (e) {
+                    applyFailed = true
                     console.error(`❌ Auto-sync error adding feed ${feed.url}:`, e)
                   }
                 }
@@ -651,7 +664,8 @@ export const feedRouter = createTRPCRouter({
               if (remoteIsFresh) {
                 try {
                   const listedKeys = new Set([...remoteList.rss.map(rssKey), ...remoteList.nostr.map(npubKey)])
-                  const categoriesMayBeCut = Object.keys(remoteList.categories ?? {}).length >= MAX_SYNC_FEEDS
+                  const categoriesMayBeCut =
+                    Object.keys(remoteList.categories ?? {}).length + (remoteList.droppedCategoryKeys?.length ?? 0) >= MAX_SYNC_FEEDS
                   const tagsMayBeCut = Object.keys(remoteList.tags ?? {}).length >= MAX_SYNC_FEEDS
                   const editedSince = (at: Date | null | undefined) => at != null && at >= editGuardAt
                   const notEditedSince = [{ organizedAt: null }, { organizedAt: { lt: editGuardAt } }]
@@ -722,17 +736,19 @@ export const feedRouter = createTRPCRouter({
                     }
                   }
 
+                  // A style goes to the category its entry names, found as a
+                  // feed's category is
+                  const styles = new Map<UserCategory, Style>()
+                  for (const entry of remoteCategoryEntries) {
+                    const category = findCategory(categories, entry.name)
+                    if (category) pickStyle(styles, category, entry)
+                  }
                   // Restyles batched by the color and icon they give
                   const restyles = new Map<string, { color?: string; icon?: string; ids: string[] }>()
-                  // A style goes by the trimmed name, to the category of that
-                  // name, else to one whose name is that trimmed
-                  const byTrimmedName = new Map<string, UserCategory>()
-                  for (const c of categories.values()) if (!byTrimmedName.has(c.name.trim())) byTrimmedName.set(c.name.trim(), c)
-                  for (const [name, style] of remoteStyles) {
+                  for (const [category, style] of styles) {
                     const color = style.color || undefined
                     const icon = style.icon || undefined
-                    const category = categories.get(name) ?? byTrimmedName.get(name)
-                    if ((!color && !icon) || !category || editedSince(category.styledAt)) continue
+                    if ((!color && !icon) || editedSince(category.styledAt)) continue
                     if ((!color || category.color === color) && (!icon || category.icon === icon)) continue
                     const group = JSON.stringify([color, icon])
                     const restyle = restyles.get(group) ?? { color, icon, ids: [] }
