@@ -20460,6 +20460,123 @@ private slots:
         QCOMPARE(byId().value(a).category, QString("Later"));
     }
 
+    // A change to the categories or tags goes back only onto the library
+    // of the owner it was made under, signed out too: once another account
+    // has owned the library, undoing one made signed out would put the last
+    // owner's tags and categories into its list.
+    void storeRestoresOrganizationOnlyForItsOwner()
+    {
+        QTemporaryDir dir;
+        Store store;
+        QVERIFY(store.open(dir.path() + "/readstr.db"));
+        const QString other = QString(64, 'd');
+        const qint64 tagged = store.addFeed("https://a.invalid/feed", "A", "Plain");
+        const qint64 moved = store.addFeed("https://b.invalid/feed", "B", "Plain");
+
+        // A fresh library with no owner: undone and redone under none.
+        OrganizeChange fresh;
+        QVERIFY(store.setFeedCategory(moved, "Fresh", &fresh));
+        QVERIFY(fresh.owner.isEmpty());
+        QVERIFY2(store.restoreOrganization(fresh, true), qPrintable(store.lastError()));
+        QCOMPARE(store.feed(moved)->category, QString("Plain"));
+        QVERIFY(store.restoreOrganization(fresh, false));
+        QCOMPARE(store.feed(moved)->category, QString("Fresh"));
+        QVERIFY(store.restoreOrganization(fresh, true));
+
+        // Signed in as A, then out: the library stays A's, and a change made
+        // then is undone and redone as A's, while one made with no owner
+        // stays refused.
+        QVERIFY(store.setSyncAccount(syncNpub(), syncPubkey(), {}));
+        QVERIFY(store.setFeedTags(tagged, {"mine"}));
+        bool lasting = false;
+        QVERIFY(!store.restoreOrganization(fresh, false, &lasting));
+        QVERIFY(lasting);
+        QCOMPARE(store.lastError(), QString("the sync account changed"));
+        QVERIFY(store.clearSyncAccount());
+        QVERIFY(!store.restoreOrganization(fresh, false));
+        QCOMPARE(store.feed(moved)->category, QString("Plain"));
+        OrganizeChange untagged, move;
+        QVERIFY(store.setFeedTagList(tagged, "", &untagged));
+        QCOMPARE(untagged.owner, syncPubkey());
+        QVERIFY(store.setFeedCategory(moved, "Elsewhere", &move));
+        QVERIFY2(store.restoreOrganization(move, true), qPrintable(store.lastError()));
+        QCOMPARE(store.feed(moved)->category, QString("Plain"));
+        QVERIFY(store.restoreOrganization(move, false));
+        QCOMPARE(store.feed(moved)->category, QString("Elsewhere"));
+
+        // B signs in, which makes the library B's, and out again: neither
+        // change goes back, nor does A's tag come back.
+        QVERIFY(store.setSyncAccount(Nip19::npub(other), other, {}, true));
+        QVERIFY(store.clearSyncAccount());
+        for (const OrganizeChange *change : {&untagged, &move}) {
+            lasting = false;
+            QVERIFY(!store.restoreOrganization(*change, true, &lasting));
+            QVERIFY(lasting);
+            QCOMPARE(store.lastError(), QString("the sync account changed"));
+        }
+        QVERIFY(store.feed(tagged)->tags.isEmpty());
+        QCOMPARE(store.feed(moved)->category, QString("Elsewhere"));
+        QVERIFY(store.pendingEdits()->tags.isEmpty());
+        QVERIFY(store.pendingEdits()->placements.isEmpty());
+    }
+
+    // A change made signed out under one owner, once another account has
+    // signed in and out and the first one has again, is that owner's once
+    // more, so it may go back, but only onto what it left: B's sign-in
+    // wiped A's tags, so a change to them is refused, while a move of a
+    // feed whose category and tags are as it left them goes back. Nothing
+    // of B's comes with it, as A's sign-in wiped that in turn.
+    void storeRestoresOrganizationOfItsOwnerAfterAnother()
+    {
+        QTemporaryDir dir;
+        Store store;
+        QVERIFY(store.open(dir.path() + "/readstr.db"));
+        const QString other = QString(64, 'd');
+        const qint64 tagged = store.addFeed("https://a.invalid/feed", "A", "Plain");
+        const qint64 moved = store.addFeed("https://b.invalid/feed", "B", "Plain");
+
+        QVERIFY(store.setSyncAccount(syncNpub(), syncPubkey(), {}));
+        QVERIFY(store.setFeedTags(tagged, {"mine"}));
+        QVERIFY(store.clearSyncAccount());
+        OrganizeChange retag, move;
+        QVERIFY(store.setFeedTagList(tagged, "kept", &retag));
+        QCOMPARE(retag.owner, syncPubkey());
+        QVERIFY(retag.account.isEmpty());
+        QVERIFY(store.setFeedCategory(moved, "Elsewhere", &move));
+        QCOMPARE(move.owner, syncPubkey());
+
+        // B signs in, tags a feed of its own, and signs out: the library is
+        // B's, and neither change goes back.
+        QVERIFY(store.setSyncAccount(Nip19::npub(other), other, {}, true));
+        QVERIFY(store.feed(tagged)->tags.isEmpty());
+        QVERIFY(store.setFeedTagList(moved, "theirs"));
+        QVERIFY(store.clearSyncAccount());
+        bool lasting = false;
+        QVERIFY(!store.restoreOrganization(move, true, &lasting));
+        QVERIFY(lasting);
+        QCOMPARE(store.lastError(), QString("the sync account changed"));
+
+        // A signs in, which wipes B's tag, and out again.
+        QVERIFY(store.setSyncAccount(syncNpub(), syncPubkey(), {}, true));
+        QVERIFY(store.feed(moved)->tags.isEmpty());
+        QVERIFY(store.clearSyncAccount());
+
+        lasting = false;
+        QVERIFY(!store.restoreOrganization(retag, true, &lasting));
+        QVERIFY(lasting);
+        QCOMPARE(store.lastError(), QString("the feeds or categories have changed since"));
+        QVERIFY(store.feed(tagged)->tags.isEmpty());
+
+        QVERIFY2(store.restoreOrganization(move, true), qPrintable(store.lastError()));
+        QCOMPARE(store.feed(moved)->category, QString("Plain"));
+        QVERIFY(store.feed(moved)->tags.isEmpty());
+        QVERIFY(store.restoreOrganization(move, false));
+        QCOMPARE(store.feed(moved)->category, QString("Elsewhere"));
+        QVERIFY(store.feed(moved)->tags.isEmpty());
+        QVERIFY(store.feed(tagged)->tags.isEmpty());
+        QVERIFY(store.pendingEdits()->tags.isEmpty());
+    }
+
     // The headings show in capitals, so a name typed that differs only in
     // case from a category's is that category: a rename onto it merges,
     // and a move to it joins it, under its spelling. A rename to another
@@ -22154,12 +22271,68 @@ private slots:
         OrganizeChange change;
         QVERIFY(store.setFeedCategory(first, "Last", &change));
         QCOMPARE(change.account, Nip19::decodeProfile(other)->pubkey);
-        change.account = syncPubkey();
-        bool lasting = false;
-        QVERIFY(!store.restoreOrganization(change, true, &lasting));
-        QVERIFY(lasting);
-        QCOMPARE(store.lastError(), QString("the sync account changed"));
-        QCOMPARE(feed(first).category, QString("Last"));
+        QCOMPARE(change.owner, Nip19::decodeProfile(other)->pubkey);
+        for (QString OrganizeChange::*field : {&OrganizeChange::account, &OrganizeChange::owner}) {
+            OrganizeChange held = change;
+            held.*field = syncPubkey();
+            bool lasting = false;
+            QVERIFY(!store.restoreOrganization(held, true, &lasting));
+            QVERIFY(lasting);
+            QCOMPARE(store.lastError(), QString("the sync account changed"));
+            QCOMPARE(feed(first).category, QString("Last"));
+        }
+    }
+
+    // Signed out, the window undoes a change to the categories or tags as
+    // the last account's, but not once another account has signed in and
+    // out apart from it, as with `readstr sync login` and `logout`: that
+    // account owns the library now, and the undo would put the last one's
+    // tags into its list.
+    void backendRefusesUndoAfterAnotherOwner()
+    {
+        QTemporaryDir dir;
+        FakeRelay relay;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedSyncAccount();
+        const auto [first, second] = seedLibrary();
+        const QString other = QString(64, 'd');
+        Store store;
+        QVERIFY(store.open());
+        QVERIFY(store.setFeedTags(first, {"tech"}));
+        QVERIFY(store.setFeedCategory(second, "Plain"));
+        QVERIFY(store.clearPendingEdits(*store.pendingEdits()));
+        QVERIFY(store.clearSyncAccount());
+        const auto feed = [&store](qint64 id) { return store.feed(id).value_or(Feed{}); };
+        Backend backend;
+        backend.setRelays({relay.url()});
+        QVERIFY(backend.syncNpub().isEmpty());
+
+        QVERIFY(backend.setFeedTags(first, ""));
+        QTRY_COMPARE(backend.status(), QString("Changed the tags of First"));
+        backend.undo();
+        QTRY_COMPARE(backend.status(), QString("Undid: changed the tags of First"));
+        QCOMPARE(feed(first).tags, QStringList{"tech"});
+        backend.redo();
+        QTRY_COMPARE(backend.status(), QString("Redid: changed the tags of First"));
+        QVERIFY(feed(first).tags.isEmpty());
+        QVERIFY(backend.setFeedCategory(second, "Elsewhere"));
+        QTRY_COMPARE(backend.status(), QString("Moved Second to Elsewhere"));
+
+        QVERIFY(store.setSyncAccount(Nip19::npub(other), other, {}, true));
+        QVERIFY(store.clearSyncAccount());
+        backend.undo();
+        QTRY_COMPARE(backend.status(), QString("Cannot undo: the sync account changed"));
+        QCOMPARE(feed(second).category, QString("Elsewhere"));
+        backend.redo();
+        QCOMPARE(backend.status(), QString("Nothing to redo"));
+        QVERIFY(backend.canUndo());
+        backend.undo();
+        QTRY_COMPARE(backend.status(), QString("Cannot undo: the sync account changed"));
+        QVERIFY(!backend.canUndo());
+        QVERIFY(feed(first).tags.isEmpty());
+        QVERIFY(store.pendingEdits()->tags.isEmpty());
+        QVERIFY(store.pendingEdits()->placements.isEmpty());
     }
 
     // Each request to change the categories or tags gets its own id, and
