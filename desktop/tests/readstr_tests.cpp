@@ -837,12 +837,12 @@ private slots:
         {
             Store store;
             QVERIFY2(store.open(path), qPrintable(store.lastError()));
-            QCOMPARE(store.schemaVersion(), 12);
+            QCOMPARE(store.schemaVersion(), 13);
             QVERIFY(store.addFeed("https://a.example.com/feed", "A"));
         }
         Store again;
         QVERIFY2(again.open(path), qPrintable(again.lastError()));
-        QCOMPARE(again.schemaVersion(), 12);
+        QCOMPARE(again.schemaVersion(), 13);
         QCOMPARE(again.feeds().size(), 1);
 
         QSqlDatabase raw = QSqlDatabase::addDatabase("QSQLITE", "raw");
@@ -941,7 +941,7 @@ private slots:
         }
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 12);
+        QCOMPARE(store.schemaVersion(), 13);
         QCOMPARE(searchTitles(store, "engine"), QStringList{"Kept title"});
         QCOMPARE(searchTitles(store, "lovelace"), QStringList{"Kept title"});
         QCOMPARE(searchTitles(store, "summary"), QStringList{"Kept title"});
@@ -1669,7 +1669,7 @@ private slots:
             for (int i = 0; i < 8; ++i)
                 threads << QThread::create([&failures, path] {
                     Store store;
-                    if (!store.open(path) || store.schemaVersion() != 12) {
+                    if (!store.open(path) || store.schemaVersion() != 13) {
                         qWarning("%s", qPrintable(store.lastError()));
                         ++failures;
                     }
@@ -1724,7 +1724,7 @@ private slots:
 
         Store writer;
         QVERIFY2(writer.open(path), qPrintable(writer.lastError()));
-        QCOMPARE(writer.schemaVersion(), 12);
+        QCOMPARE(writer.schemaVersion(), 13);
         QCOMPARE(writer.articles({0, false, false, 0}).size(), workers * perRound);
 
         // A reader in the middle of a transaction neither blocks a writer
@@ -5846,7 +5846,7 @@ private slots:
             QCOMPARE(rawExec(path, statement), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 12);
+        QCOMPARE(store.schemaVersion(), 13);
         QVERIFY(store.filterRules() && store.filterRules()->isEmpty());
         // No rules hide anything, so there is no pass to make.
         bool ran = true;
@@ -5867,7 +5867,7 @@ private slots:
             QCOMPARE(rawExec(path, statement), QString());
         Store again;
         QVERIFY2(again.open(path), qPrintable(again.lastError()));
-        QCOMPARE(again.schemaVersion(), 12);
+        QCOMPARE(again.schemaVersion(), 13);
         QCOMPARE(rawCount(path, "SELECT saves FROM filter_state WHERE applied IS NOT NULL"), 0);
         QVERIFY(again.applyFilterRules({}, &ran));
         QVERIFY(!ran);
@@ -10397,7 +10397,7 @@ private slots:
             QCOMPARE(rawExec(path, statement), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 12);
+        QCOMPARE(store.schemaVersion(), 13);
         QList<Feed> feeds = store.feeds();
         QCOMPARE(feeds.size(), 1);
         const qint64 id = feeds.first().id;
@@ -14954,7 +14954,7 @@ private slots:
         }
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 12);
+        QCOMPARE(store.schemaVersion(), 13);
         QCOMPARE(store.articles({}).first().title, QString("Old"));
         QVERIFY(store.articles({}).first().starred);
         const SyncAccount none = store.syncAccount();
@@ -16376,7 +16376,7 @@ private slots:
         }
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 12);
+        QCOMPARE(store.schemaVersion(), 13);
         QList<Article> articles = store.articles({});
         QCOMPARE(articles.size(), 1);
         QCOMPARE(articles.first().title, QString("Old"));
@@ -16439,7 +16439,7 @@ private slots:
         }
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 12);
+        QCOMPARE(store.schemaVersion(), 13);
         const QList<Feed> feeds = store.feeds();
         QCOMPARE(feeds.size(), 2);
         for (const Feed &feed : feeds) {
@@ -16749,7 +16749,7 @@ private slots:
         {
             Store store;
             QVERIFY2(store.open(path), qPrintable(store.lastError()));
-            QCOMPARE(store.schemaVersion(), 12);
+            QCOMPARE(store.schemaVersion(), 13);
             const QList<Feed> feeds = store.feeds();
             QCOMPARE(feeds.size(), 1);
             QCOMPARE(feeds.first().title, QString("Ada"));
@@ -20520,12 +20520,13 @@ private slots:
         QVERIFY(store.pendingEdits()->placements.isEmpty());
     }
 
-    // A change made signed out under one owner, once another account has
-    // signed in and out and the first one has again, is that owner's once
-    // more, so it may go back, but only onto what it left: B's sign-in
-    // wiped A's tags, so a change to them is refused, while a move of a
-    // feed whose category and tags are as it left them goes back. Nothing
-    // of B's comes with it, as A's sign-in wiped that in turn.
+    // A change made signed out under one owner goes back after that owner
+    // signs in and out again, but not once another account has owned the
+    // library in between, even after the first one owns it again: each
+    // change of owner starts a new generation (subscriptions_owner), and a
+    // change goes back only within its own. Its last tag taken away is the
+    // control: B's sign-in and A's wiped the tags, so the feed is as the
+    // change left it, and only the generation refuses it.
     void storeRestoresOrganizationOfItsOwnerAfterAnother()
     {
         QTemporaryDir dir;
@@ -20538,17 +20539,31 @@ private slots:
         QVERIFY(store.setSyncAccount(syncNpub(), syncPubkey(), {}));
         QVERIFY(store.setFeedTags(tagged, {"mine"}));
         QVERIFY(store.clearSyncAccount());
-        OrganizeChange retag, move;
-        QVERIFY(store.setFeedTagList(tagged, "kept", &retag));
-        QCOMPARE(retag.owner, syncPubkey());
-        QVERIFY(retag.account.isEmpty());
+        OrganizeChange untag, move;
+        QVERIFY(store.setFeedTagList(tagged, "", &untag));
+        QCOMPARE(untag.owner, syncPubkey());
+        QVERIFY(untag.account.isEmpty());
+        QVERIFY(store.feed(tagged)->tags.isEmpty());
         QVERIFY(store.setFeedCategory(moved, "Elsewhere", &move));
         QCOMPARE(move.owner, syncPubkey());
+        QCOMPARE(move.generation, untag.generation);
+
+        // A signs in and out again with no one else in between: the library
+        // is still in the same generation, so both go back and come again.
+        QVERIFY(store.setSyncAccount(syncNpub(), syncPubkey(), {}));
+        QVERIFY(store.clearSyncAccount());
+        QVERIFY2(store.restoreOrganization(move, true), qPrintable(store.lastError()));
+        QCOMPARE(store.feed(moved)->category, QString("Plain"));
+        QVERIFY2(store.restoreOrganization(move, false), qPrintable(store.lastError()));
+        QCOMPARE(store.feed(moved)->category, QString("Elsewhere"));
+        QVERIFY2(store.restoreOrganization(untag, true), qPrintable(store.lastError()));
+        QCOMPARE(store.feed(tagged)->tags, QStringList{"mine"});
+        QVERIFY2(store.restoreOrganization(untag, false), qPrintable(store.lastError()));
+        QVERIFY(store.feed(tagged)->tags.isEmpty());
 
         // B signs in, tags a feed of its own, and signs out: the library is
         // B's, and neither change goes back.
         QVERIFY(store.setSyncAccount(Nip19::npub(other), other, {}, true));
-        QVERIFY(store.feed(tagged)->tags.isEmpty());
         QVERIFY(store.setFeedTagList(moved, "theirs"));
         QVERIFY(store.clearSyncAccount());
         bool lasting = false;
@@ -20556,25 +20571,22 @@ private slots:
         QVERIFY(lasting);
         QCOMPARE(store.lastError(), QString("the sync account changed"));
 
-        // A signs in, which wipes B's tag, and out again.
+        // A signs in, which wipes B's tag, and out again: the library is A's
+        // once more, in a later generation, and still neither goes back.
         QVERIFY(store.setSyncAccount(syncNpub(), syncPubkey(), {}, true));
         QVERIFY(store.feed(moved)->tags.isEmpty());
         QVERIFY(store.clearSyncAccount());
-
-        lasting = false;
-        QVERIFY(!store.restoreOrganization(retag, true, &lasting));
-        QVERIFY(lasting);
-        QCOMPARE(store.lastError(), QString("the feeds or categories have changed since"));
+        for (const OrganizeChange *change : {&untag, &move}) {
+            lasting = false;
+            QVERIFY(!store.restoreOrganization(*change, true, &lasting));
+            QVERIFY(lasting);
+            QCOMPARE(store.lastError(), QString("the sync account changed"));
+        }
         QVERIFY(store.feed(tagged)->tags.isEmpty());
-
-        QVERIFY2(store.restoreOrganization(move, true), qPrintable(store.lastError()));
-        QCOMPARE(store.feed(moved)->category, QString("Plain"));
-        QVERIFY(store.feed(moved)->tags.isEmpty());
-        QVERIFY(store.restoreOrganization(move, false));
         QCOMPARE(store.feed(moved)->category, QString("Elsewhere"));
         QVERIFY(store.feed(moved)->tags.isEmpty());
-        QVERIFY(store.feed(tagged)->tags.isEmpty());
         QVERIFY(store.pendingEdits()->tags.isEmpty());
+        QVERIFY(store.pendingEdits()->placements.isEmpty());
     }
 
     // The headings show in capitals, so a name typed that differs only in
@@ -21474,6 +21486,48 @@ private slots:
         QVERIFY(store.pendingEdits()->isEmpty());
     }
 
+    // A feed unsubscribed from under one owner, undone after another npub
+    // owned the library in between and the first owns it again, comes back
+    // without its tags and marks: the other's sign-in dropped that owner's
+    // unpublished changes, which the marks would otherwise publish again.
+    void storeRestoresAFeedWithoutTheMarksOfAnEarlierGeneration()
+    {
+        QTemporaryDir dir;
+        Store store;
+        QVERIFY(store.open(dir.path() + "/readstr.db"));
+        QVERIFY(store.setSyncAccount(syncNpub(), syncPubkey(), {}));
+        const qint64 a = store.addFeed("https://a.invalid/feed", "A");
+        const qint64 kept = store.addFeed("https://kept.invalid/feed", "Kept");
+        for (const qint64 id : {a, kept}) {
+            QVERIFY(store.setFeedTagList(id, "mine"));
+            QVERIFY(store.setFeedCategory(id, "Here"));
+        }
+        QVERIFY(store.clearSyncAccount());
+
+        // Signing in again as the same owner keeps them.
+        FeedSnapshot same;
+        QVERIFY(store.removeFeed(kept, &same));
+        QVERIFY(store.setSyncAccount(syncNpub(), syncPubkey(), {}));
+        QVERIFY(store.restoreFeed(same));
+        QCOMPARE(store.feed(kept)->tags, QStringList{"mine"});
+        QVERIFY(store.feed(kept)->tagsEdit > 0);
+        QVERIFY(store.feed(kept)->placementEdit > 0);
+        QVERIFY(store.clearSyncAccount());
+
+        FeedSnapshot snapshot;
+        QVERIFY(store.removeFeed(a, &snapshot));
+        const QString other(64, 'd');
+        QVERIFY(store.setSyncAccount(Nip19::npub(other), other, {}, true));
+        QVERIFY(store.clearSyncAccount());
+        QVERIFY(store.setSyncAccount(syncNpub(), syncPubkey(), {}));
+        QVERIFY(store.pendingEdits()->isEmpty());
+        QVERIFY(store.restoreFeed(snapshot));
+        QVERIFY(store.feed(a)->tags.isEmpty());
+        QCOMPARE(store.feed(a)->tagsEdit, 0);
+        QCOMPARE(store.feed(a)->placementEdit, 0);
+        QVERIFY(store.pendingEdits()->isEmpty());
+    }
+
     // Another owner's tags, styles, and every kind of mark go when a
     // different npub signs in; with an owner not known, a feed whose only
     // mark is its category loses its tags of unknown origin.
@@ -21632,7 +21686,7 @@ private slots:
         {
             Store store;
             QVERIFY2(store.open(path), qPrintable(store.lastError()));
-            QCOMPARE(store.schemaVersion(), 12);
+            QCOMPARE(store.schemaVersion(), 13);
             QVERIFY(store.setSyncAccount(syncNpub(), syncPubkey(), {}));
             QCOMPARE(store.feed(a)->tags, QStringList{"pulled"});
             QCOMPARE(store.syncAccount().publishPending & subscriptionsEditedBit, 0);
@@ -21672,6 +21726,51 @@ private slots:
         QVERIFY(store.setFeedTagList(a, "mine"));
         QVERIFY(store.setSyncAccount(syncNpub(), syncPubkey(), {}));
         QCOMPARE(store.feed(a)->tags, QStringList{"mine"});
+    }
+
+    // A library from before version 13 starts its owner at generation 0,
+    // which only another npub signing in moves on: not signing out, nor
+    // the same one signing in again.
+    void storeMigrationStartsTheOwnerGeneration()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        {
+            Store store;
+            QVERIFY2(store.open(path), qPrintable(store.lastError()));
+            QVERIFY(store.setSyncAccount(syncNpub(), syncPubkey(), {}));
+        }
+        for (const char *statement :
+             {"ALTER TABLE subscriptions_owner DROP COLUMN generation", "PRAGMA user_version = 12"})
+            QCOMPARE(rawExec(path, statement), QString());
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        QCOMPARE(store.schemaVersion(), 13);
+        const auto generation = [](const QString &db) {
+            return rawCount(db, "SELECT generation FROM subscriptions_owner WHERE id = 1");
+        };
+        QCOMPARE(rawCount(path, QStringLiteral("SELECT 1 FROM subscriptions_owner WHERE pubkey = '%1'")
+                                    .arg(syncPubkey())),
+                 1);
+        QCOMPARE(generation(path), 0);
+        QVERIFY(store.clearSyncAccount());
+        QCOMPARE(generation(path), 0);
+        QVERIFY(store.setSyncAccount(syncNpub(), syncPubkey(), {}));
+        QCOMPARE(generation(path), 0);
+        const QString other(64, 'd');
+        QVERIFY(store.setSyncAccount(Nip19::npub(other), other, {}, true));
+        QCOMPARE(generation(path), 1);
+        QVERIFY(store.setSyncAccount(syncNpub(), syncPubkey(), {}, true));
+        QCOMPARE(generation(path), 2);
+
+        // A fresh library has no owner yet: its first account is another.
+        const QString fresh = dir.path() + "/fresh.db";
+        Store first;
+        QVERIFY(first.open(fresh));
+        QCOMPARE(rawCount(fresh, "SELECT 1 FROM subscriptions_owner WHERE pubkey = ''"), 1);
+        QCOMPARE(generation(fresh), 0);
+        QVERIFY(first.setSyncAccount(syncNpub(), syncPubkey(), {}));
+        QCOMPARE(generation(fresh), 1);
     }
 
     // `readstr sync login` refuses another npub while the categories and

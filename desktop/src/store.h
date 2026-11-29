@@ -107,12 +107,24 @@ struct FeedSnapshot {
     QString categoryColor;
     QString categoryIcon;
     QString account;
+    // The owner's generation then (SubscriptionsOwner::generation): under a
+    // later one, the same owner's tags and marks are no longer these.
+    qint64 generation = 0;
     QStringList feedColumns;
     QVariantList feed;
     QStringList itemColumns;
     QList<QVariantList> items;
     // About how much memory it takes: its text and a little for each value.
     qsizetype bytes = 0;
+};
+
+// Whose the tags and category styles are (subscriptions_owner): `pubkey`,
+// empty for no account, and how many times another account took them over
+// (Store::setSyncAccount()), which the same owner signing in again or
+// signing out leaves as it is.
+struct SubscriptionsOwner {
+    QString pubkey;
+    qint64 generation = 0;
 };
 
 // A category's color and icon, empty for none.
@@ -278,6 +290,10 @@ struct Organization {
 struct OrganizeChange {
     QString account;
     QString owner;
+    // The generation of the owner then (SubscriptionsOwner::generation): a
+    // change goes back only within it, so not after another account owned
+    // the library in between, though `owner` owns it again.
+    qint64 generation = 0;
     Organization before, after;
     // How many feeds it changed, and whether a renamed category joined one
     // of the new name.
@@ -640,10 +656,10 @@ private:
     // the account `pubkey` only, failing when it is not the one set.
     bool updateSyncAccount(const QString &pubkey, const QString &assignments, const QVariantList &values);
     qint64 categoryId(const QString &name);
-    // The pubkey of the owner of the tags and category styles
-    // (subscriptions_owner), empty when there is none, or null, with why in
-    // lastError(), when it cannot be read, a failed step too.
-    std::optional<QString> subscriptionsOwner();
+    // The owner of the tags and category styles (subscriptions_owner), its
+    // pubkey empty when there is none, or null, with why in lastError(),
+    // when it cannot be read, a failed step too.
+    std::optional<SubscriptionsOwner> subscriptionsOwner();
     // The names of the categories some feed is in, which the sources show,
     // in no order.
     QStringList categoriesWithFeeds();
