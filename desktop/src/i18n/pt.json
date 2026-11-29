@@ -95,6 +95,11 @@
     "many": "%n de feeds importados (%1 já subscritos, %2 ainda não suportados)",
     "other": "%n feeds importados (%1 já subscritos, %2 ainda não suportados)"
   },
+  "Imported %n feeds (%1 already subscribed, %2 not supported yet; tags added: %3)": {
+    "one": "%n feed importado (%1 já subscritos, %2 ainda não suportados; etiquetas adicionadas: %3)",
+    "many": "%n de feeds importados (%1 já subscritos, %2 ainda não suportados; etiquetas adicionadas: %3)",
+    "other": "%n feeds importados (%1 já subscritos, %2 ainda não suportados; etiquetas adicionadas: %3)"
+  },
   "Only local files can be written": "Só é possível escrever ficheiros locais",
   "Cannot export: %1": "Não é possível exportar: %1",
   "Exported %n feeds to %1": {

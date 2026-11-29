@@ -23,6 +23,10 @@
     "one": "Imported %n feed (%1 already subscribed, %2 not supported yet)",
     "other": "Imported %n feeds (%1 already subscribed, %2 not supported yet)"
   },
+  "Imported %n feeds (%1 already subscribed, %2 not supported yet; tags added: %3)": {
+    "one": "Imported %n feed (%1 already subscribed, %2 not supported yet; tags added: %3)",
+    "other": "Imported %n feeds (%1 already subscribed, %2 not supported yet; tags added: %3)"
+  },
   "Exported %n feeds to %1": {
     "one": "Exported %n feed to %1",
     "other": "Exported %n feeds to %1"

@@ -3000,10 +3000,16 @@ void Backend::importFrom(const QUrl &url) {
                 return;
             }
             reloadLibrary();
-            setStatus(tr("Imported %n feeds (%1 already subscribed, %2 not supported yet)",
-                         nullptr, result.added)
-                          .arg(result.skipped)
-                          .arg(result.unsupported));
+            if (result.tags > 0)
+                setStatus(tr("Imported %n feeds (%1 already subscribed, %2 not supported yet; tags added: %3)",
+                             nullptr, result.added)
+                              .arg(result.skipped)
+                              .arg(result.unsupported)
+                              .arg(result.tags));
+            else
+                setStatus(tr("Imported %n feeds (%1 already subscribed, %2 not supported yet)", nullptr, result.added)
+                              .arg(result.skipped)
+                              .arg(result.unsupported));
             emit imported();
             if (result.added == 0)
                 return;

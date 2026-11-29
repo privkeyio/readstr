@@ -89,6 +89,10 @@
     "one": "%n feed er importeret (%1 abonnerer du allerede på, %2 understøttes endnu ikke)",
     "other": "%n feeds er importeret (%1 abonnerer du allerede på, %2 understøttes endnu ikke)"
   },
+  "Imported %n feeds (%1 already subscribed, %2 not supported yet; tags added: %3)": {
+    "one": "%n feed er importeret (%1 abonnerer du allerede på, %2 understøttes endnu ikke; tags tilføjet: %3)",
+    "other": "%n feeds er importeret (%1 abonnerer du allerede på, %2 understøttes endnu ikke; tags tilføjet: %3)"
+  },
   "Only local files can be written": "Der kan kun skrives til lokale filer",
   "Cannot export: %1": "Kan ikke eksportere: %1",
   "Exported %n feeds to %1": {
