@@ -19,9 +19,9 @@
   "Add": "Tilføj",
   "Unread": "Ulæste",
   "All articles": "Alle artikler",
-  "%n articles": {
-    "one": "%n artikel",
-    "other": "%n artikler"
+  "%Ln articles": {
+    "one": "%Ln artikel",
+    "other": "%Ln artikler"
   },
   "All caught up": "Du har læst det hele",
   "Press S to star an article": "Tryk på S for at stjernemarkere en artikel",
@@ -58,46 +58,46 @@
   "Only web links (http and https) can be opened": "Kun weblinks (http og https) kan åbnes",
   "Cannot open %1": "Kan ikke åbne %1",
   "Cannot mark the view read: %1": "Kan ikke markere visningen som læst: %1",
-  "Marked %n articles read": {
-    "one": "%n artikel er markeret som læst",
-    "other": "%n artikler er markeret som læst"
+  "Marked %Ln articles read": {
+    "one": "%Ln artikel er markeret som læst",
+    "other": "%Ln artikler er markeret som læst"
   },
   "Enter a web address, like https://example.com/feed.xml, or an npub": "Skriv en webadresse, f.eks. https://example.com/feed.xml, eller en npub",
-  "Subscribed to %1 (%n articles)": {
-    "one": "Du abonnerer nu på %1 (%n artikel)",
-    "other": "Du abonnerer nu på %1 (%n artikler)"
+  "Subscribed to %1 (%Ln articles)": {
+    "one": "Du abonnerer nu på %1 (%Ln artikel)",
+    "other": "Du abonnerer nu på %1 (%Ln artikler)"
   },
   "Already subscribed to %1": "Du abonnerer allerede på %1",
   "Cannot unsubscribe: %1": "Kan ikke afmelde: %1",
   "Unsubscribed from %1": "%1 er afmeldt",
   "Cannot refresh: %1": "Kan ikke opdatere: %1",
   "Cannot refresh %1": "Kan ikke opdatere %1",
-  "%n feeds could not be refreshed, among them %1": {
-    "one": "%n feed kunne ikke opdateres: %1",
-    "other": "%n feeds kunne ikke opdateres, bl.a. %1"
+  "%Ln feeds could not be refreshed, among them %1": {
+    "one": "%Ln feed kunne ikke opdateres: %1",
+    "other": "%Ln feeds kunne ikke opdateres, bl.a. %1"
   },
-  "%n new articles": {
-    "one": "%n ny artikel",
-    "other": "%n nye artikler"
+  "%Ln new articles": {
+    "one": "%Ln ny artikel",
+    "other": "%Ln nye artikler"
   },
   "No new articles": "Ingen nye artikler",
   "No file chooser is available": "Der er ingen filvælger",
   "Only local files can be imported": "Kun lokale filer kan importeres",
   "Importing %1…": "Importerer %1…",
   "Cannot import: %1": "Kan ikke importere: %1",
-  "Imported %n feeds (%1 already subscribed, %2 not supported yet)": {
-    "one": "%n feed er importeret (%1 abonnerer du allerede på, %2 understøttes endnu ikke)",
-    "other": "%n feeds er importeret (%1 abonnerer du allerede på, %2 understøttes endnu ikke)"
+  "Imported %Ln feeds (%L1 already subscribed, %L2 not supported yet)": {
+    "one": "%Ln feed er importeret (%L1 abonnerer du allerede på, %L2 understøttes endnu ikke)",
+    "other": "%Ln feeds er importeret (%L1 abonnerer du allerede på, %L2 understøttes endnu ikke)"
   },
-  "Imported %n feeds (%1 already subscribed, %2 not supported yet; tags added: %3)": {
-    "one": "%n feed er importeret (%1 abonnerer du allerede på, %2 understøttes endnu ikke; tags tilføjet: %3)",
-    "other": "%n feeds er importeret (%1 abonnerer du allerede på, %2 understøttes endnu ikke; tags tilføjet: %3)"
+  "Imported %Ln feeds (%L1 already subscribed, %L2 not supported yet; tags added: %L3)": {
+    "one": "%Ln feed er importeret (%L1 abonnerer du allerede på, %L2 understøttes endnu ikke; tags tilføjet: %L3)",
+    "other": "%Ln feeds er importeret (%L1 abonnerer du allerede på, %L2 understøttes endnu ikke; tags tilføjet: %L3)"
   },
   "Only local files can be written": "Der kan kun skrives til lokale filer",
   "Cannot export: %1": "Kan ikke eksportere: %1",
-  "Exported %n feeds to %1": {
-    "one": "%n feed er eksporteret til %1",
-    "other": "%n feeds er eksporteret til %1"
+  "Exported %Ln feeds to %1": {
+    "one": "%Ln feed er eksporteret til %1",
+    "other": "%Ln feeds er eksporteret til %1"
   },
   "[image]": "[billede]",
   "[image: %1]": "[billede: %1]",
@@ -137,9 +137,9 @@
   "Stopped syncing with %1": "Synkroniserer ikke længere med %1",
   "Syncing with Nostr…": "Synkroniserer med Nostr…",
   "Cannot sync with Nostr: %1": "Kan ikke synkronisere med Nostr: %1",
-  "Synced with Nostr: %n feeds added, %1 articles marked read": {
-    "one": "Synkroniseret med Nostr: %n feed tilføjet, %1 artikler markeret som læst",
-    "other": "Synkroniseret med Nostr: %n feeds tilføjet, %1 artikler markeret som læst"
+  "Synced with Nostr: %Ln feeds added, %L1 articles marked read": {
+    "one": "Synkroniseret med Nostr: %Ln feed tilføjet, %L1 artikler markeret som læst",
+    "other": "Synkroniseret med Nostr: %Ln feeds tilføjet, %L1 artikler markeret som læst"
   },
   "the npub changed during the pull": "npub'en blev ændret under hentningen",
   "the subscription list does not fit the web app's format": "abonnementslisten passer ikke til webappens format",
@@ -170,7 +170,6 @@
   "Add signing key": "Tilføj signeringsnøgle",
   "Forget key": "Glem nøgle",
   "Waiting for the keyring…": "Venter på nøgleringen…",
-  "Also remove this account's signing key from your keyring? Syncing stops either way.": "Skal kontoens signeringsnøgle også fjernes fra din nøglering? Synkroniseringen stopper under alle omstændigheder.",
   "Keep key": "Behold nøgle",
   "Remove key": "Fjern nøgle",
   "Stopped syncing with %1 and removed its signing key": "Stoppede synkronisering med %1 og fjernede dens signeringsnøgle",
@@ -203,9 +202,9 @@
   "Cannot remember what is left to publish: %1": "Kan ikke huske, hvad der mangler at blive offentliggjort: %1",
   "the last subscription list applied here has not been pulled again yet, so it is not replaced": "den seneste abonnementsliste, der blev anvendt her, er ikke hentet igen endnu, så den erstattes ikke",
   "the subscription list is too large for the relays (over 60,000 bytes)": "abonnementslisten er for stor til relæerne (over 60.000 byte)",
-  "%n feeds are left out of the subscription list, as their addresses are too long": {
-    "one": "%n feed er udeladt af abonnementslisten, da dens adresse er for lang",
-    "other": "%n feeds er udeladt af abonnementslisten, da deres adresser er for lange"
+  "%Ln feeds are left out of the subscription list, as their addresses are too long": {
+    "one": "%Ln feed er udeladt af abonnementslisten, da dens adresse er for lang",
+    "other": "%Ln feeds er udeladt af abonnementslisten, da deres adresser er for lange"
   },
   "Also remove this account's signing key and remote signer pairing from your keyring? Syncing stops either way.": "Skal kontoens signeringsnøgle og parring med fjernsigneren også fjernes fra din nøglering? Synkroniseringen stopper under alle omstændigheder.",
   "Approve the request in your signer app": "Godkend anmodningen i din signeringsapp",
@@ -214,7 +213,7 @@
   "Connect": "Forbind",
   "Connect with a signer app": "Forbind med en signeringsapp",
   "Copy link": "Kopiér link",
-  "Disconnect signer": "Afbryd signer",
+  "Disconnect signer": "Afbryd signeren",
   "Or let a signer app such as Amber sign for this account: paste its bunker:// link, or show a link for the app to scan. Only the pairing is kept, in your keyring.": "Eller lad en signeringsapp som Amber signere for kontoen: indsæt dens bunker://-link, eller vis et link, som appen kan scanne. Kun parringen gemmes, i din nøglering.",
   "Readstr signs through your signer app. The pairing is kept in your keyring.": "Readstr signerer gennem din signeringsapp. Parringen gemmes i din nøglering.",
   "Remote signer": "Fjernsigner",
@@ -229,7 +228,7 @@
   "That is not a bunker:// link with a relay Readstr can use": "Det er ikke et bunker://-link med et relæ, Readstr kan bruge",
   "There is no sync relay to reach a signer app through": "Der er intet synkroniseringsrelæ at nå en signeringsapp gennem",
   "The remote signer pairing in the keyring cannot be used": "Parringen med fjernsigneren i nøgleringen kan ikke bruges",
-  "The remote signer was disconnected before the event was signed": "Fjernsigneren blev afbrudt, før begivenheden blev signeret",
+  "The remote signer was disconnected before the event was signed": "Fjernsigneren blev afbrudt, før hændelsen blev signeret",
   "Cannot reach the relays of the remote signer": "Fjernsignerens relæer kan ikke nås",
   "No signer app answered the link in time": "Ingen signeringsapp svarede på linket i tide",
   "The remote signer is not paired yet": "Fjernsigneren er ikke parret endnu",
@@ -242,13 +241,13 @@
   "The relays of the remote signer refused the request: %1": "Fjernsignerens relæer afviste anmodningen: %1",
   "The signer did not show that it holds the account's key: %1": "Signeren viste ikke, at den har kontoens nøgle: %1",
   "The signer's answer is not a public key": "Signerens svar er ikke en offentlig nøgle",
-  "The signer's answer is not a signed event": "Signerens svar er ikke en signeret begivenhed",
+  "The signer's answer is not a signed event": "Signerens svar er ikke en signeret hændelse",
   "The signer's answer to connect is not one Readstr understands": "Signerens svar på forbindelsen er ikke et, Readstr forstår",
   "The signer's answer to ping is not pong": "Signerens svar på ping er ikke pong",
-  "The signer sent back another event than the one asked for": "Signeren sendte en anden begivenhed tilbage end den, der blev bedt om",
+  "The signer sent back another event than the one asked for": "Signeren sendte en anden hændelse tilbage end den, der blev bedt om",
   "The signer signed with another key than the one for %1": "Signeren signerede med en anden nøgle end den til %1",
   "The signer's signature does not check out": "Signerens signatur holder ikke",
-  "This event is too large for a remote signer to sign": "Begivenheden er for stor til, at en fjernsigner kan signere den",
+  "This event is too large for a remote signer to sign": "Hændelsen er for stor til, at en fjernsigner kan signere den",
   "Copy the selected text": "Kopiér den markerede tekst",
   "Settings": "Indstillinger",
   "Settings…": "Indstillinger…",
@@ -293,7 +292,7 @@
   "Some filter rules cannot be used and are left out: %1": "Nogle filterregler kan ikke bruges og er udeladt: %1",
   "Pick how the pattern is matched": "Vælg, hvordan mønsteret matches",
   "Enter a word, a phrase, or a pattern": "Skriv et ord, en sætning eller et mønster",
-  "A pattern can be at most %1 characters long": "Et mønster kan højst være %1 tegn langt",
+  "A pattern can be at most %L1 characters long": "Et mønster kan højst være %L1 tegn langt",
   "This is not a valid regular expression: %1": "Dette er ikke et gyldigt regulært udtryk: %1",
   "Regular expressions here cannot use lookarounds or backreferences": "Regulære udtryk her kan ikke bruge lookarounds eller tilbagereferencer",
   "Cannot save the filter rules: %1": "Kan ikke gemme filterreglerne: %1",
@@ -315,18 +314,18 @@
   "marked an article unread": "artikel markeret som ulæst",
   "starred an article": "artikel stjernemarkeret",
   "unstarred an article": "stjerne fjernet fra artikel",
-  "marked %n articles read": {
-    "one": "%n artikel markeret som læst",
-    "other": "%n artikler markeret som læst"
+  "marked %Ln articles read": {
+    "one": "%Ln artikel markeret som læst",
+    "other": "%Ln artikler markeret som læst"
   },
   "unsubscribed from %1": "%1 afmeldt",
   "added a filter rule": "filterregel tilføjet",
   "changed a filter rule": "filterregel ændret",
   "removed a filter rule": "filterregel fjernet",
   "Unsubscribed from %1 (too large to undo)": "%1 er afmeldt (for stor til at fortryde)",
-  "Marked %n articles read (too large to undo)": {
-    "one": "%n artikel er markeret som læst (for mange til at fortryde)",
-    "other": "%n artikler er markeret som læst (for mange til at fortryde)"
+  "Marked %Ln articles read (too large to undo)": {
+    "one": "%Ln artikel er markeret som læst (for mange til at fortryde)",
+    "other": "%Ln artikler er markeret som læst (for mange til at fortryde)"
   },
   "Still undoing: %1": "Fortryder stadig: %1",
   "Views": "Visninger",
@@ -366,7 +365,7 @@
   "Edit…": "Redigér…",
   "Delete…": "Slet…",
   "The view is gone": "Visningen findes ikke længere",
-  "There can be at most %1 saved views": "Der kan højst være %1 gemte visninger",
+  "There can be at most %L1 saved views": "Der kan højst være %L1 gemte visninger",
   "edited the view %1": "visningen %1 redigeret",
   "Cannot save the view: %1": "Kan ikke gemme visningen: %1",
   "Saved the view %1": "Visningen %1 er gemt",
@@ -378,21 +377,21 @@
   "moved the view %1": "visningen %1 flyttet",
   "Cannot move the view: %1": "Kan ikke flytte visningen: %1",
   "A view needs a name": "En visning skal have et navn",
-  "A view's name can be at most %1 characters": "En visnings navn må højst have %1 tegn",
-  "A view's icon can be at most %1 characters": "En visnings ikon må højst have %1 tegn",
+  "A view's name can be at most %L1 characters": "En visnings navn må højst have %L1 tegn",
+  "A view's icon can be at most %L1 characters": "En visnings ikon må højst have %L1 tegn",
   "A view lists all, unread, or read articles": "En visning viser alle, ulæste eller læste artikler",
   "A view sorts newest or oldest first": "En visning sorterer nyeste eller ældste først",
   "A view needs a source": "En visning skal have en kilde",
   "This view's source is set in the web app": "Denne visnings kilde angives i webappen",
   "A view lists all articles, starred ones, or those of tags": "En visning viser alle artikler, de stjernemarkerede eller dem med tags",
-  "A view can have at most %1 tags": "En visning kan højst have %1 tags",
-  "A tag can be at most %1 characters": "Et tag må højst have %1 tegn",
+  "A view can have at most %L1 tags": "En visning kan højst have %L1 tags",
+  "A tag can be at most %L1 characters": "Et tag må højst have %L1 tegn",
   "Pick at least one tag": "Vælg mindst ét tag",
   "No feed can carry the tag %1": "Intet feed kan have tagget %1",
-  "A view can have at most %1 keywords": "En visning kan højst have %1 søgeord",
-  "A keyword can be at most %1 characters": "Et søgeord må højst have %1 tegn",
-  "A view can have at most %1 mute words": "En visning kan højst have %1 skjulte ord",
-  "A mute word can be at most %1 characters": "Et skjult ord må højst have %1 tegn",
+  "A view can have at most %L1 keywords": "En visning kan højst have %L1 søgeord",
+  "A keyword can be at most %L1 characters": "Et søgeord må højst have %L1 tegn",
+  "A view can have at most %L1 mute words": "En visning kan højst have %L1 skjulte ord",
+  "A mute word can be at most %L1 characters": "Et skjult ord må højst have %L1 tegn",
   "A view with this id is there already": "Der findes allerede en visning med dette id",
   "The view changed; try again": "Visningen er ændret; prøv igen",
   "the last saved views applied here have not been pulled again yet, so they are not replaced": "de seneste gemte visninger, der blev anvendt her, er ikke hentet igen endnu, så de erstattes ikke",
@@ -404,13 +403,13 @@
   "Keep them": "Behold dem",
   "Remove them": "Fjern dem",
   "A category needs a name": "En kategori skal have et navn",
-  "A category name can be at most %1 characters": "Et kategorinavn kan højst have %1 tegn",
+  "A category name can be at most %L1 characters": "Et kategorinavn kan højst have %L1 tegn",
   "A category name cannot hold control characters, direction marks, or several spaces in a row": "Et kategorinavn kan ikke indeholde kontroltegn, retningsmærker eller flere mellemrum i træk",
   "A tag needs a name": "Et tag skal have et navn",
   "The tag %1 cannot be kept: it holds control characters, direction marks, invisible characters, or several spaces in a row, or shows as nothing": "Tagget %1 kan ikke gemmes: det indeholder kontroltegn, retningsmarkeringer, usynlige tegn eller flere mellemrum i træk, eller vises som ingenting",
   "A tag in quotes needs its closing quote before the next comma, and each quote in it written twice": "Et tag i anførselstegn skal have sit afsluttende anførselstegn før næste komma, og hvert anførselstegn i det skal skrives to gange",
   "the library is not open": "biblioteket er ikke åbent",
-  "A feed can have at most %1 tags": "Et feed kan højst have %1 tags",
+  "A feed can have at most %L1 tags": "Et feed kan højst have %L1 tags",
   "the feeds or categories have changed since": "feedsene eller kategorierne er ændret siden",
   "There is no category %1": "Der er ingen kategori ved navn %1",
   "No feed has the tag %1": "Intet feed har tagget %1",
@@ -421,9 +420,9 @@
   "Renamed the category %1 to %2": "Kategorien %1 er omdøbt til %2",
   "deleted the category %1": "kategorien %1 slettet",
   "Cannot delete the category: %1": "Kan ikke slette kategorien: %1",
-  "Deleted the category %1 (%n feeds left without one)": {
-    "one": "Kategorien %1 er slettet (%n feed står nu uden kategori)",
-    "other": "Kategorien %1 er slettet (%n feeds står nu uden kategori)"
+  "Deleted the category %1 (%Ln feeds left without one)": {
+    "one": "Kategorien %1 er slettet (%Ln feed står nu uden kategori)",
+    "other": "Kategorien %1 er slettet (%Ln feeds står nu uden kategori)"
   },
   "took %1 out of its category": "%1 taget ud af sin kategori",
   "moved %1 to %2": "%1 flyttet til %2",
@@ -438,9 +437,9 @@
   "Renamed the tag %1 to %2": "Tagget %1 er omdøbt til %2",
   "deleted the tag %1": "tagget %1 slettet",
   "Cannot delete the tag: %1": "Kan ikke slette tagget: %1",
-  "Deleted the tag %1 from %n feeds": {
-    "one": "Tagget %1 er fjernet fra %n feed",
-    "other": "Tagget %1 er fjernet fra %n feeds"
+  "Deleted the tag %1 from %Ln feeds": {
+    "one": "Tagget %1 er fjernet fra %Ln feed",
+    "other": "Tagget %1 er fjernet fra %Ln feeds"
   },
   "Move to category…": "Flyt til kategori…",
   "Tags…": "Tags…",
@@ -456,21 +455,21 @@
   "Rename the tag %1": "Omdøb tagget %1",
   "Tags of %1": "Tags for %1",
   "Tags, separated by commas": "Tags, adskilt af kommaer",
-  "Renamed on the %n feeds that carry it.": {
-    "one": "Omdøbes på det %n feed, der har det.",
-    "other": "Omdøbes på de %n feeds, der har det."
+  "Renamed on the %Ln feeds that carry it.": {
+    "one": "Omdøbes på det %Ln feed, der har det.",
+    "other": "Omdøbes på de %Ln feeds, der har det."
   },
   "Tags that look the same are kept once.": "Tags, der ser ens ud, gemmes kun én gang.",
   "Edit the selected saved view, or rename the selected category or tag": "Redigér den valgte gemte visning, eller omdøb den valgte kategori eller det valgte tag",
   "Unsubscribe from the selected feed, or delete the selected view, category, or tag": "Afmeld det valgte feed, eller slet den valgte visning, kategori eller det valgte tag",
   "Delete the category?": "Slet kategorien?",
-  "%1 will be deleted, and its %n feeds left without a category.": {
-    "one": "%1 slettes, og dens %n feed står derefter uden kategori.",
-    "other": "%1 slettes, og dens %n feeds står derefter uden kategori."
+  "%1 will be deleted, and its %Ln feeds left without a category.": {
+    "one": "%1 slettes, og dens %Ln feed står derefter uden kategori.",
+    "other": "%1 slettes, og dens %Ln feeds står derefter uden kategori."
   },
   "Delete the tag?": "Slet tagget?",
-  "#%1 will be taken off the %n feeds that carry it.": {
-    "one": "#%1 fjernes fra det %n feed, der har det.",
-    "other": "#%1 fjernes fra de %n feeds, der har det."
+  "#%1 will be taken off the %Ln feeds that carry it.": {
+    "one": "#%1 fjernes fra det %Ln feed, der har det.",
+    "other": "#%1 fjernes fra de %Ln feeds, der har det."
   }
 }

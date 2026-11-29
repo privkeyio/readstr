@@ -218,10 +218,21 @@ Dialog {
                         opacity: 0.7
                     }
 
-                    RowLayout {
+                    // The field and its button share a row while both fit
+                    // whole, and stack when a longer language needs the room.
+                    GridLayout {
                         Layout.fillWidth: true
                         visible: !backend.signingKeyStored
-                        spacing: 8
+                        columns: keyHint.advanceWidth + keyField.leftPadding + keyField.rightPadding
+                                 + columnSpacing + addKeyButton.implicitWidth <= width ? 2 : 1
+                        columnSpacing: 8
+                        rowSpacing: 8
+
+                        TextMetrics {
+                            id: keyHint
+                            font: keyField.font
+                            text: keyField.placeholderText
+                        }
 
                         TextField {
                             id: keyField
@@ -234,6 +245,7 @@ Dialog {
                             onAccepted: dialog.addKey()
                         }
                         Button {
+                            id: addKeyButton
                             objectName: "addSigningKeyButton"
                             text: qsTr("Add signing key")
                             flat: true

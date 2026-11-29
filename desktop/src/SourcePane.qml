@@ -95,6 +95,7 @@ Rectangle {
                 text: "+"
                 font.pixelSize: 20
                 focusPolicy: Qt.NoFocus
+                Accessible.name: qsTr("Add a feed")
                 Material.roundedScale: theme.radius
                 ToolTip.visible: hovered
                 ToolTip.text: qsTr("Add a feed (Ctrl+N)")
@@ -105,6 +106,7 @@ Rectangle {
                 text: "⋮"
                 font.pixelSize: 18
                 focusPolicy: Qt.NoFocus
+                Accessible.name: qsTr("More")
                 Material.roundedScale: theme.radius
                 ToolTip.visible: hovered && !appMenu.visible
                 ToolTip.text: qsTr("More")

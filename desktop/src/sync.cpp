@@ -66,7 +66,7 @@ QString categoryNameProblem(const QString &name) {
     if (trimmed.isEmpty())
         return tr("A category needs a name");
     if (trimmed.size() > maxCategoryNameLength)
-        return tr("A category name can be at most %1 characters").arg(maxCategoryNameLength);
+        return tr("A category name can be at most %L1 characters").arg(maxCategoryNameLength);
     // The import files a pulled feed under the name cleaned, so one that
     // cleans to something else would come back from the web app as another
     // category.
@@ -80,7 +80,7 @@ QString tagProblem(const QString &tag) {
     if (trimmed.isEmpty())
         return tr("A tag needs a name");
     if (trimmed.size() > maxTagLength)
-        return tr("A tag can be at most %1 characters").arg(maxTagLength);
+        return tr("A tag can be at most %L1 characters").arg(maxTagLength);
     // A tag given here goes out to the web app as it is typed, so it has to
     // show as it is: tagName() takes out the control characters, direction
     // marks, invisible format characters, and runs of spaces that would
@@ -195,7 +195,7 @@ std::optional<QStringList> parseTagList(const QString &text, QString *problem, c
     }
     if (tags.size() > maxTagsPerFeed) {
         if (problem)
-            *problem = tr("A feed can have at most %1 tags").arg(maxTagsPerFeed);
+            *problem = tr("A feed can have at most %L1 tags").arg(maxTagsPerFeed);
         return std::nullopt;
     }
     return tags;
@@ -1550,7 +1550,7 @@ Drafts draftsInTransaction(Store &store, const QString &pubkey, const QList<int>
                 continue;
             }
             if (tooLong > 0)
-                out.notes << tr("%n feeds are left out of the subscription list, as their addresses are too long",
+                out.notes << tr("%Ln feeds are left out of the subscription list, as their addresses are too long",
                                 tooLong);
             content = *built;
             // Every mark, read in the same transaction as the feeds, counts
