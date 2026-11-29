@@ -121,7 +121,9 @@ void SourceModel::setLibrary(const QList<Feed> &feeds, const LibraryCounts &coun
     QStringList categories = byCategory.keys();
     QCollator collator;
     collator.setCaseSensitivity(Qt::CaseInsensitive);
-    std::sort(categories.begin(), categories.end(), collator);
+    // Stable, so names that tie ignoring case keep the UTF-16 code-unit
+    // order of the map's keys, which Store::matchCategory() counts on.
+    std::stable_sort(categories.begin(), categories.end(), collator);
 
     // Past maxTagRows, those carried by the most feeds, ties by name.
     QStringList tagNames = byTag.keys();

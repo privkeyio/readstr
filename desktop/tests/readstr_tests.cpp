@@ -20460,6 +20460,146 @@ private slots:
         QCOMPARE(byId().value(a).category, QString("Later"));
     }
 
+    // The headings show in capitals, so a name typed that differs only in
+    // case from a category's is that category: a rename onto it merges,
+    // and a move to it joins it, under its spelling. A rename to another
+    // case of its own name is a rename. Categories a sync or an import
+    // made that differ only in case stay apart, and a name that could be
+    // either is the exact one, or else the first the sources show.
+    void storeMatchesTypedCategoriesIgnoringCase()
+    {
+        QCOMPARE(Store::matchCategory({"Tech", "TECH"}, " tech "), QString("TECH"));
+        QCOMPARE(Store::matchCategory({"TECH", "Tech"}, "tech"), QString("TECH"));
+        QCOMPARE(Store::matchCategory({"TECH", "Tech"}, "Tech"), QString("Tech"));
+        QCOMPARE(Store::matchCategory({"TECH", "Tech"}, "tech", "TECH"), QString("Tech"));
+        QVERIFY(Store::matchCategory({"Tech"}, "TECH", "Tech").isNull());
+        QVERIFY(Store::matchCategory({"Tech"}, "Art").isNull());
+        QVERIFY(Store::matchCategory({"Tech"}, "  ").isNull());
+
+        QTemporaryDir dir;
+        Store store;
+        QVERIFY(store.open(dir.path() + "/readstr.db"));
+        QVERIFY(store.setSyncAccount(syncNpub(), syncPubkey(), {}));
+        const qint64 a = store.addFeed("https://a.invalid/feed", "A", "TECH");
+        const qint64 b = store.addFeed("https://b.invalid/feed", "B", "News");
+        const qint64 c = store.addFeed("https://c.invalid/feed", "C");
+        QVERIFY(store.replaceCategoryStyles({{"TECH", {"#0000ff", {}}}}));
+        const auto category = [&store](qint64 id) { return store.feed(id).value_or(Feed{}).category; };
+        const auto names = [&store] {
+            QStringList list;
+            for (const Feed &feed : store.feeds())
+                if (!feed.category.isEmpty() && !list.contains(feed.category))
+                    list << feed.category;
+            list.sort();
+            return list;
+        };
+
+        // Onto another case of a category there: a merge into its spelling,
+        // which undoes and redoes as one.
+        OrganizeChange change;
+        QVERIFY2(store.renameCategory("News", " tech ", &change), qPrintable(store.lastError()));
+        QVERIFY(change.merged);
+        QCOMPARE(change.feeds, 1);
+        QCOMPARE(category(b), QString("TECH"));
+        QCOMPARE(store.feed(b)->categoryColor, QString("#0000ff"));
+        QCOMPARE(names(), QStringList{"TECH"});
+        QVERIFY2(store.restoreOrganization(change, true), qPrintable(store.lastError()));
+        QCOMPARE(category(b), QString("News"));
+        QCOMPARE(names(), (QStringList{"News", "TECH"}));
+        QVERIFY(store.restoreOrganization(change, false));
+        QCOMPARE(category(b), QString("TECH"));
+        QVERIFY(store.restoreOrganization(change, true));
+
+        // Another case of its own name, with no other category of it: a
+        // rename, keeping its style.
+        QVERIFY(store.renameCategory("TECH", "Tech", &change));
+        QVERIFY(!change.merged);
+        QVERIFY(change.changed);
+        QCOMPARE(category(a), QString("Tech"));
+        QCOMPARE(store.feed(a)->categoryColor, QString("#0000ff"));
+        QCOMPARE(names(), (QStringList{"News", "Tech"}));
+
+        // A new name typed for a feed joins the category of another case.
+        QVERIFY(store.setFeedCategory(c, " TECH ", &change));
+        QCOMPARE(category(c), QString("Tech"));
+        QCOMPARE(names(), (QStringList{"News", "Tech"}));
+
+        // A sync or an import names categories exactly, so one of another
+        // case is made beside it, and nothing merges them.
+        const qint64 d = store.addFeed("https://d.invalid/feed", "D", "TECH");
+        QCOMPARE(category(d), QString("TECH"));
+        QCOMPARE(names(), (QStringList{"News", "TECH", "Tech"}));
+        // The exact one when there is one, or else the lowest by code unit,
+        // the one the sources show first.
+        QVERIFY(store.setFeedCategory(b, "Tech"));
+        QCOMPARE(category(b), QString("Tech"));
+        QVERIFY(store.setFeedCategory(b, "tech"));
+        QCOMPARE(category(b), QString("TECH"));
+        QVERIFY(store.setFeedCategory(b, "News"));
+        QVERIFY(store.renameCategory("News", "tEcH", &change));
+        QVERIFY(change.merged);
+        QCOMPARE(category(b), QString("TECH"));
+        QCOMPARE(names(), (QStringList{"TECH", "Tech"}));
+        // A category renamed to another case of a name two share joins the
+        // other, not itself.
+        QVERIFY(store.renameCategory("TECH", "tech", &change));
+        QVERIFY(change.merged);
+        for (const qint64 id : {a, b, c, d})
+            QCOMPARE(category(id), QString("Tech"));
+        QVERIFY(store.restoreOrganization(change, true));
+        QCOMPARE(names(), (QStringList{"TECH", "Tech"}));
+
+        SourceModel model;
+        model.setLibrary(store.feeds(), LibraryCounts{});
+        QStringList headings;
+        for (int i = 0; i < model.rowCount(); ++i)
+            if (model.data(model.index(i), SourceModel::KindRole).toString() == "category"
+                && !model.data(model.index(i), SourceModel::CategoryRole).toString().isEmpty())
+                headings << model.data(model.index(i), SourceModel::CategoryRole).toString();
+        QCOMPARE(headings, (QStringList{"TECH", "Tech"}));
+    }
+
+    // A category no feed is in any more, whose row is kept for an undo,
+    // is not one a typed name means: a move or a rename to its name in a
+    // case that one with feeds has goes to that one, and both say so.
+    void storeMatchesOnlyCategoriesWithFeeds()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        Store store;
+        QVERIFY(store.open(path));
+        QVERIFY(store.setSyncAccount(syncNpub(), syncPubkey(), {}));
+        const qint64 a = store.addFeed("https://a.invalid/feed", "A", "TECH");
+        const qint64 b = store.addFeed("https://b.invalid/feed", "B", "Tech");
+        const qint64 c = store.addFeed("https://c.invalid/feed", "C", "News");
+        const auto category = [&store](qint64 id) { return store.feed(id).value_or(Feed{}).category; };
+        QVERIFY(store.setFeedCategory(b, {}));
+        QVERIFY(category(b).isEmpty());
+        QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM categories WHERE name = 'Tech'"), 1);
+
+        OrganizeChange change;
+        QVERIFY2(store.setFeedCategory(b, "Tech", &change), qPrintable(store.lastError()));
+        QCOMPARE(category(b), QString("TECH"));
+        QCOMPARE(change.category, QString("TECH"));
+        QVERIFY(store.restoreOrganization(change, true));
+        QVERIFY(category(b).isEmpty());
+        QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM categories WHERE name = 'Tech'"), 1);
+
+        QVERIFY2(store.renameCategory("News", "Tech", &change), qPrintable(store.lastError()));
+        QVERIFY(change.merged);
+        QCOMPARE(change.category, QString("TECH"));
+        QCOMPARE(category(c), QString("TECH"));
+        QCOMPARE(category(a), QString("TECH"));
+        QVERIFY(store.restoreOrganization(change, true));
+        QCOMPARE(category(c), QString("News"));
+
+        // With no category of another case with feeds, its own name is it.
+        QVERIFY(store.setFeedCategory(a, "Other"));
+        QVERIFY(store.setFeedCategory(b, "Tech", &change));
+        QCOMPARE(category(b), QString("Tech"));
+        QCOMPARE(change.category, QString("Tech"));
+    }
+
     // A feed's tags are set from a comma-separated list, spellings that show
     // the same kept once; a tag is renamed or deleted on every feed that
     // carries it, in every spelling. Refused tags change nothing.
@@ -22237,6 +22377,42 @@ private slots:
         QCOMPARE(store.feed(first)->tags, QStringList{"technology"});
     }
 
+    // A category renamed or a feed moved on the command line to another
+    // case of a category with feeds joins it, and says so by its spelling.
+    void cliMatchesTypedCategoriesIgnoringCase()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedSyncAccount();
+        const auto [first, second] = seedLibrary();
+        QString out, err;
+        const auto json = [&out] { return QJsonDocument::fromJson(out.toUtf8()); };
+        const QString id = QString::number(first), other = QString::number(second);
+
+        QCOMPARE(run({"feeds", "category", id, "TECH"}, out, err), 0);
+        out.clear();
+        QCOMPARE(run({"feeds", "category", other, "News"}, out, err), 0);
+        out.clear();
+        QCOMPARE(run({"categories", "rename", "News", " tech ", "--json"}, out, err), 0);
+        QCOMPARE(json().object(),
+                 (QJsonObject{{"from", "News"}, {"to", "TECH"}, {"feeds", 1}, {"merged", true}}));
+        out.clear();
+        QCOMPARE(run({"feeds", "category", other, "News"}, out, err), 0);
+        out.clear();
+        QCOMPARE(run({"categories", "rename", "News", "tEcH"}, out, err), 0);
+        QCOMPARE(out, QString("Merged the category News into TECH (1 feeds)\n"));
+        out.clear();
+        QCOMPARE(run({"feeds", "category", other, "--none"}, out, err), 0);
+        out.clear();
+        QCOMPARE(run({"feeds", "category", other, "Tech"}, out, err), 0);
+        QCOMPARE(out, QString("Second is in TECH\n"));
+        out.clear();
+        QCOMPARE(run({"categories", "rename", "TECH", "Tech"}, out, err), 0);
+        QCOMPARE(out, QString("Renamed the category TECH to Tech (2 feeds)\n"));
+        QVERIFY(err.isEmpty());
+    }
+
     // A selected category lists the articles of the feeds in it once
     // another process moves feeds into it, or out of it.
     void backendFollowsACategoryWhoseFeedsChange()
@@ -22387,6 +22563,171 @@ private slots:
         QCOMPARE(store.feed(second)->category, QString("Alpha"));
         QTRY_COMPARE(headings(), QStringList{"Alpha"});
         QCOMPARE(backend.selectedCategory(), QString("Alpha"));
+    }
+
+    // The headings show in capitals, so a name typed in the category dialog
+    // that differs only in case from a category's is that category: a
+    // rename onto it says it merges and merges under its spelling, undone
+    // and redone as one, and a new category typed for a feed joins it. A
+    // rename to another case of its own name is a rename. A tag's rename
+    // starts from its name selected, a feed's tags from the end of them.
+    void windowMatchesTypedCategoriesIgnoringCase()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        const auto [first, second] = seedLibrary();
+        {
+            Store store;
+            QVERIFY(store.open());
+            QVERIFY(store.setFeedCategory(first, "TECH"));
+            QVERIFY(store.setFeedCategory(second, "News"));
+            QVERIFY(store.clearPendingEdits(*store.pendingEdits()));
+            QVERIFY(store.setFeedTags(first, {"tech"}));
+        }
+        write(dir.path() + "/language", "en");
+        QTest::failOnWarning(QRegularExpression("Binding loop|qrc:/"));
+        LoadedWindow loaded(dir.path() + "/language");
+        QVERIFY(loaded.window);
+        QVERIFY(QTest::qWaitForWindowExposed(loaded.window));
+        Backend &backend = *loaded.backend;
+        Store store;
+        QVERIFY(store.open());
+        QTRY_VERIFY(sourceRow(loaded.window, "feed"));
+        const auto find = [&loaded](const QString &name) -> QObject * {
+            if (QObject *object = loaded.window->findChild<QObject *>(name))
+                return object;
+            QList<QQuickItem *> items{loaded.window->contentItem()};
+            while (!items.isEmpty()) {
+                QQuickItem *item = items.takeLast();
+                if (item->objectName() == name && item->isVisible())
+                    return item;
+                items << item->childItems();
+            }
+            return nullptr;
+        };
+        const auto rowOf = [&](const QString &kind, const char *property, const QString &value) -> QQuickItem * {
+            for (QQuickItem *row : sourceRows(loaded.window))
+                if (row->property("kind").toString() == kind && row->property(property).toString() == value)
+                    return row;
+            return nullptr;
+        };
+        const auto headings = [&] {
+            QStringList names;
+            for (QQuickItem *row : sourceRows(loaded.window))
+                if (row->property("kind").toString() == "category" && !row->property("category").toString().isEmpty())
+                    names << row->property("category").toString();
+            names.sort();
+            return names;
+        };
+        const auto click = [&](QQuickItem *row, Qt::MouseButton button = Qt::LeftButton) {
+            QVERIFY(row);
+            QTest::mouseClick(loaded.window, button, {},
+                              row->mapToScene(QPointF(row->width() / 2, row->height() / 2)).toPoint());
+        };
+        const auto openMenu = [&](QQuickItem *row, const char *menuName, const char *item) {
+            QVERIFY(row);
+            click(row, Qt::RightButton);
+            QObject *menu = find(menuName);
+            QVERIFY(menu);
+            QTRY_VERIFY(menu->property("opened").toBool());
+            QVERIFY(QMetaObject::invokeMethod(find(item), "triggered"));
+            QVERIFY(QMetaObject::invokeMethod(menu, "close"));
+        };
+        const auto type = [&](const QByteArray &keys) {
+            for (const char key : keys)
+                QTest::keyClick(loaded.window, key);
+        };
+        const auto feedCategory = [&store](qint64 id) { return store.feed(id).value_or(Feed{}).category; };
+        QObject *categoryDialog = find("categoryDialog");
+        QObject *tagsDialog = find("tagsDialog");
+        QVERIFY(categoryDialog && tagsDialog);
+        auto *name = qobject_cast<QQuickItem *>(find("categoryName"));
+        auto *tagsField = qobject_cast<QQuickItem *>(find("tagsField"));
+        QVERIFY(name && tagsField);
+        QTRY_COMPARE(headings(), (QStringList{"News", "TECH"}));
+
+        click(rowOf("category", "category", "News"));
+        QCOMPARE(backend.selectedCategory(), QString("News"));
+        QTest::keyClick(loaded.window, Qt::Key_F2);
+        QTRY_VERIFY(categoryDialog->property("opened").toBool());
+        QTRY_VERIFY(name->hasActiveFocus());
+        type("tech");
+        QCOMPARE(name->property("text").toString(), QString("tech"));
+        QCOMPARE(categoryDialog->property("chosenName").toString(), QString("TECH"));
+        QVERIFY(categoryDialog->property("merges").toBool());
+        QCOMPARE(find("categoryMerges")->property("text").toString(),
+                 QString("TECH is a category already: its feeds and these will be one category."));
+        QTest::keyClick(loaded.window, Qt::Key_Return);
+        QTRY_VERIFY(!categoryDialog->property("visible").toBool());
+        QTRY_COMPARE(backend.status(), QString("Merged the category News into TECH"));
+        QCOMPARE(feedCategory(first), QString("TECH"));
+        QCOMPARE(feedCategory(second), QString("TECH"));
+        QTRY_COMPARE(headings(), QStringList{"TECH"});
+        QCOMPARE(backend.selectedCategory(), QString("TECH"));
+        QTest::keyClick(loaded.window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_COMPARE(backend.status(), QString("Undid: merged the category News into TECH"));
+        QCOMPARE(feedCategory(second), QString("News"));
+        QTRY_COMPARE(headings(), (QStringList{"News", "TECH"}));
+        QTest::keyClick(loaded.window, Qt::Key_Z, Qt::ShiftModifier | Qt::ControlModifier);
+        QTRY_COMPARE(backend.status(), QString("Redid: merged the category News into TECH"));
+        QCOMPARE(feedCategory(second), QString("TECH"));
+        QTest::keyClick(loaded.window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_COMPARE(backend.status(), QString("Undid: merged the category News into TECH"));
+        QTRY_COMPARE(headings(), (QStringList{"News", "TECH"}));
+
+        // Another case of its own name, with no other category of it.
+        openMenu(rowOf("category", "category", "TECH"), "categoryMenu", "categoryMenuRename");
+        QTRY_VERIFY(categoryDialog->property("opened").toBool());
+        name->setProperty("text", "Tech");
+        QVERIFY(!categoryDialog->property("merges").toBool());
+        QVERIFY(QMetaObject::invokeMethod(find("categorySave"), "clicked"));
+        QTRY_VERIFY(!categoryDialog->property("visible").toBool());
+        QTRY_COMPARE(backend.status(), QString("Renamed the category TECH to Tech"));
+        QCOMPARE(feedCategory(first), QString("Tech"));
+        QTRY_COMPARE(headings(), (QStringList{"News", "Tech"}));
+
+        // A new category typed for a feed in another case joins it.
+        QQuickItem *row = nullptr;
+        QTRY_VERIFY((row = rowOf("feed", "title", "Second")));
+        openMenu(row, "feedMenu", "feedMenuMove");
+        QTRY_VERIFY(categoryDialog->property("opened").toBool());
+        QObject *choice = find("categoryChoice");
+        QVERIFY(choice);
+        choice->setProperty("currentIndex", choice->property("count").toInt() - 1);
+        QTRY_VERIFY(name->isVisible());
+        name->setProperty("text", " TECH ");
+        QVERIFY(QMetaObject::invokeMethod(find("categorySave"), "clicked"));
+        QTRY_VERIFY(!categoryDialog->property("visible").toBool());
+        QTRY_COMPARE(backend.status(), QString("Moved Second to Tech"));
+        QCOMPARE(feedCategory(second), QString("Tech"));
+        QTRY_COMPARE(headings(), QStringList{"Tech"});
+
+        // A tag's rename starts from its name selected, so what is typed
+        // takes its place.
+        QTRY_VERIFY((row = rowOf("tag", "title", "tech")));
+        openMenu(row, "tagMenu", "tagMenuRename");
+        QTRY_VERIFY(tagsDialog->property("opened").toBool());
+        QTRY_VERIFY(tagsField->hasActiveFocus());
+        QCOMPARE(tagsField->property("selectedText").toString(), QString("tech"));
+        type("web");
+        QCOMPARE(tagsField->property("text").toString(), QString("web"));
+        QTest::keyClick(loaded.window, Qt::Key_Escape);
+        QTRY_VERIFY(!tagsDialog->property("visible").toBool());
+
+        // A feed's tags are added to.
+        QTRY_VERIFY((row = rowOf("feed", "title", "First")));
+        openMenu(row, "feedMenu", "feedMenuTags");
+        QTRY_VERIFY(tagsDialog->property("opened").toBool());
+        QTRY_VERIFY(tagsField->hasActiveFocus());
+        QCOMPARE(tagsField->property("text").toString(), QString("tech"));
+        QVERIFY(tagsField->property("selectedText").toString().isEmpty());
+        QCOMPARE(tagsField->property("cursorPosition").toInt(), 4);
+        type(", web");
+        QCOMPARE(tagsField->property("text").toString(), QString("tech, web"));
+        QTest::keyClick(loaded.window, Qt::Key_Escape);
+        QTRY_VERIFY(!tagsDialog->property("visible").toBool());
+        QCOMPARE(store.feed(first)->tags, QStringList{"tech"});
     }
 
     void windowEditsCategoriesAndTags()

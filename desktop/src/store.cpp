@@ -2690,6 +2690,32 @@ bool Store::reorganize(const std::function<bool(Organization &target, OrganizeCh
     return saved;
 }
 
+QString Store::matchCategory(const QStringList &names, const QString &typed, const QString &renamed) {
+    const QString name = typed.trimmed();
+    if (name.isEmpty())
+        return {};
+    if (name == renamed || names.contains(name))
+        return name;
+    QString found;
+    for (const QString &each : names)
+        if (each != renamed && QString::compare(each, name, Qt::CaseInsensitive) == 0
+            && (found.isNull() || each < found))
+            found = each;
+    return found;
+}
+
+namespace {
+// The names of the categories some feed is in, which the sources show.
+QStringList shownCategories(const QList<Feed> &feeds) {
+    QStringList names;
+    for (const Feed &feed : feeds)
+        if (!feed.category.isEmpty())
+            names << feed.category;
+    names.removeDuplicates();
+    return names;
+}
+}
+
 bool Store::renameCategory(const QString &from, const QString &to, OrganizeChange *change,
                            const std::optional<QString> &expectedPubkey) {
     // SQLite would be given a name with half of a surrogate pair as broken
@@ -2698,9 +2724,14 @@ bool Store::renameCategory(const QString &from, const QString &to, OrganizeChang
         return fail(Sync::noSuchCategory(from));
     if (const QString why = Sync::categoryNameProblem(to); !why.isEmpty())
         return fail(why);
-    const QString name = to.trimmed();
     return reorganize(
         [&](Organization &target, OrganizeChange &done) {
+            const QList<Feed> feeds = this->feeds();
+            if (!m_error.isEmpty())
+                return false;
+            const QString match = matchCategory(shownCategories(feeds), to, from);
+            const QString name = match.isNull() ? to.trimmed() : match;
+            done.category = name;
             const auto found = organization({}, {from, name});
             if (!found)
                 return false;
@@ -2710,9 +2741,6 @@ bool Store::renameCategory(const QString &from, const QString &to, OrganizeChang
                 return fail(Sync::noSuchCategory(from));
             if (from == name)
                 return true;
-            const QList<Feed> feeds = this->feeds();
-            if (!m_error.isEmpty())
-                return false;
             for (const Feed &feed : feeds)
                 if (feed.category == from)
                     target.feeds.insert(feed.id, {name, feed.tags});
@@ -2756,15 +2784,16 @@ bool Store::setFeedCategory(qint64 feedId, const QString &name, OrganizeChange *
     if (Sync::hasLoneSurrogate(name))
         return fail(Sync::categoryNameProblem(name));
     return reorganize(
-        [&](Organization &target, OrganizeChange &) {
+        [&](Organization &target, OrganizeChange &done) {
             const std::optional<Feed> feed = this->feed(feedId);
             if (!feed)
                 return false;
-            // A category the library has already is taken by its name as it
-            // is kept, even one an imported OPML file named in a way that
-            // could not be typed here; only a new name is checked, and
-            // trimmed. An empty name means none, but one of spaces alone is
-            // refused, as for a rename.
+            // A category with feeds is taken by its name as it is kept, even
+            // one an imported OPML file named in a way that could not be
+            // typed here; only a new name is checked, and trimmed, and a
+            // leftover row no feed is in is matched like a typed name. An
+            // empty name means none, but one of spaces alone is refused, as
+            // for a rename.
             const auto existing = name.isEmpty() ? std::optional<Organization>() : organization({}, {name});
             if (!name.isEmpty() && !existing)
                 return false;
@@ -2772,7 +2801,20 @@ bool Store::setFeedCategory(qint64 feedId, const QString &name, OrganizeChange *
             if (!name.isEmpty() && !known)
                 if (const QString why = Sync::categoryNameProblem(name); !why.isEmpty())
                     return fail(why);
-            const QString category = known ? name : name.trimmed();
+            QString category = known ? name : name.trimmed();
+            // Matched, as renameCategory() does, against the categories with
+            // feeds only, so a row no feed is in any more does not make a
+            // look-alike of one that has them.
+            if (!category.isEmpty()) {
+                const QList<Feed> feeds = this->feeds();
+                if (!m_error.isEmpty())
+                    return false;
+                const QStringList shown = shownCategories(feeds);
+                if (!shown.contains(category))
+                    if (const QString match = matchCategory(shown, category); !match.isNull())
+                        category = match;
+            }
+            done.category = category;
             target.feeds.insert(feedId, {category, feed->tags});
             // Both kept as they are, so an undo puts back the category it
             // came from with its style, even once that category is gone.
