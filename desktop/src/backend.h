@@ -446,6 +446,10 @@ public:
     // (Sync::categoryNameProblem(), Sync::parseTagList(),
     // Sync::tagProblem()), or empty when it can.
     Q_INVOKABLE QString categoryProblem(const QString &name) const;
+    // The category the name `typed` means, as the library keeps it, ignoring
+    // case, other than `renamed` (Store::matchCategory()), or else `typed`
+    // trimmed, a new one.
+    Q_INVOKABLE QString typedCategory(const QString &typed, const QString &renamed = {}) const;
     Q_INVOKABLE QString tagListProblem(const QString &list, qint64 feedId = 0) const;
     Q_INVOKABLE QString tagProblem(const QString &name) const;
     // Changes to the categories and tags (Store::renameCategory() and the

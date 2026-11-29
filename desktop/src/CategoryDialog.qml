@@ -36,10 +36,12 @@ Dialog {
     readonly property bool typing: mode === "rename" || (choiceBox.currentIndex >= 0
                                                          && choiceBox.currentIndex < choices.length
                                                          && choices[choiceBox.currentIndex].kind === "new")
-    // The category asked for, empty for none.
+    // The category asked for, empty for none. A name typed in is that of a
+    // category there already when it differs from it only in case, as the
+    // headings show in capitals; a rename may change the case of its own.
     readonly property string chosenName: {
         if (typing)
-            return nameField.text.trim()
+            return backend.typedCategory(nameField.text, mode === "rename" ? category : "")
         const choice = choices[choiceBox.currentIndex]
         return choice && choice.kind === "name" ? choice.name : ""
     }

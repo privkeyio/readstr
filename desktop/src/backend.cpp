@@ -3646,6 +3646,11 @@ int Backend::tagFeedCount(const QString &name) const {
 
 QString Backend::categoryProblem(const QString &name) const { return Sync::categoryNameProblem(name); }
 
+QString Backend::typedCategory(const QString &typed, const QString &renamed) const {
+    const QString match = Store::matchCategory(categoryNames(), typed, renamed);
+    return match.isNull() ? typed.trimmed() : match;
+}
+
 QString Backend::tagListProblem(const QString &list, qint64 feedId) const {
     QString problem;
     Sync::parseTagList(list, &problem, m_feedTags.value(feedId));
@@ -3677,25 +3682,34 @@ int Backend::renameCategory(const QString &from, const QString &to) {
         return refuseOrganize(failure, tr("the library is not open"));
     if (const QString why = Sync::categoryNameProblem(to); !why.isEmpty())
         return refuseOrganize(failure, why);
-    const QString name = to.trimmed();
+    // Another case of a category's name is that category (Store::renameCategory()).
+    const QString name = typedCategory(to, from);
     const QString shown = FeedParser::cleanText(from);
     const bool selected = selectedCategory() == from;
     const quint64 selection = m_sourceSelections;
+    // As the store resolved it, which the sources shown may not have caught
+    // up with when the name was typed.
+    const auto renamedTo = [name](const OrganizeChange &change) {
+        return change.category.isEmpty() ? name : change.category;
+    };
     return organize(
-        [shown, name](const OrganizeChange &change) {
-            return change.merged ? tr("merged the category %1 into %2").arg(shown, name)
-                                 : tr("renamed the category %1 to %2").arg(shown, name);
+        [shown, renamedTo](const OrganizeChange &change) {
+            const QString toShown = FeedParser::cleanText(renamedTo(change));
+            return change.merged ? tr("merged the category %1 into %2").arg(shown, toShown)
+                                 : tr("renamed the category %1 to %2").arg(shown, toShown);
         },
         [from, name](Store &store, OrganizeChange *change, const QString &pubkey) {
             return store.renameCategory(from, name, change, pubkey);
         },
         failure,
-        [this, shown, name, selected, selection](const OrganizeChange &change) {
-            setStatus(change.merged ? tr("Merged the category %1 into %2").arg(shown, name)
-                                    : tr("Renamed the category %1 to %2").arg(shown, name));
+        [this, shown, renamedTo, selected, selection](const OrganizeChange &change) {
+            const QString category = renamedTo(change);
+            const QString toShown = FeedParser::cleanText(category);
+            setStatus(change.merged ? tr("Merged the category %1 into %2").arg(shown, toShown)
+                                    : tr("Renamed the category %1 to %2").arg(shown, toShown));
             // The category selected goes on being, under its new name,
             // unless the user has picked another source since.
-            if (const int row = m_sources.rowOfCategory(name);
+            if (const int row = m_sources.rowOfCategory(category);
                 selected && selection == m_sourceSelections && m_sources.isSelectable(row))
                 selectSource(row);
         });
@@ -3723,16 +3737,22 @@ int Backend::setFeedCategory(qint64 feedId, const QString &name) {
         return refuseOrganize(failure, tr("the library is not open"));
     // A category there already is picked by the name the library keeps,
     // which is taken as it is (Store::setFeedCategory()); only a new name is
-    // checked, and trimmed.
+    // checked, and trimmed, and then taken as the one of another case of it,
+    // if any.
     const bool known = !name.isEmpty() && categoryNames().contains(name);
     if (!known && !name.isEmpty())
         if (const QString why = Sync::categoryNameProblem(name); !why.isEmpty())
             return refuseOrganize(failure, why);
-    const QString category = known ? name : name.trimmed();
-    const QString shown = FeedParser::cleanText(category);
+    const QString category = known ? name : typedCategory(name);
     const QString title = feedTitle(m_sources, feedId);
+    // As the store resolved it, which the sources shown may not have caught
+    // up with when the name was typed.
+    const auto shownFor = [category](const OrganizeChange &change) {
+        return FeedParser::cleanText(change.category.isEmpty() ? category : change.category);
+    };
     return organize(
-        [title, shown](const OrganizeChange &) {
+        [title, shownFor](const OrganizeChange &change) {
+            const QString shown = shownFor(change);
             return shown.isEmpty() ? tr("took %1 out of its category").arg(title)
                                    : tr("moved %1 to %2").arg(title, shown);
         },
@@ -3740,7 +3760,8 @@ int Backend::setFeedCategory(qint64 feedId, const QString &name) {
             return store.setFeedCategory(feedId, category, change, pubkey);
         },
         failure,
-        [this, title, shown](const OrganizeChange &) {
+        [this, title, shownFor](const OrganizeChange &change) {
+            const QString shown = shownFor(change);
             setStatus(shown.isEmpty() ? tr("Took %1 out of its category").arg(title)
                                       : tr("Moved %1 to %2").arg(title, shown));
         });

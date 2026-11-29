@@ -278,6 +278,10 @@ struct OrganizeChange {
     // of the new name.
     int feeds = 0;
     bool merged = false;
+    // The category a rename or a move put the feeds in, as the library
+    // keeps it, which may be another case of the name asked for
+    // (Store::matchCategory()).
+    QString category;
     // Whether it changed anything at all, so there is something to undo.
     bool changed = false;
 };
@@ -493,8 +497,9 @@ public:
     // Sync::tagProblem(), and Sync::parseTagList() check them, and the
     // spaces around them are trimmed.
     //
-    // Renames the category `from` to `to`. When a category of that name has
-    // feeds already, the feeds of `from` join it, and it keeps its own
+    // Renames the category `from` to `to`. When a category of that name,
+    // or of another case of it (matchCategory()), has feeds already, the
+    // feeds of `from` join it under its own spelling, and it keeps its own
     // color and icon when it has either, or takes those of `from`; a plain
     // rename keeps them.
     bool renameCategory(const QString &from, const QString &to, OrganizeChange *change = nullptr,
@@ -504,8 +509,11 @@ public:
                         const std::optional<QString> &expectedPubkey = std::nullopt);
     // Puts the feed in the category `name`, made when there is none of that
     // name yet, or in none for an empty one (not one of spaces alone). Only
-    // a name no category has yet is checked and trimmed: one there already
-    // is taken as it is kept, even when it could not be typed here.
+    // a name no category has yet is checked and trimmed. One with feeds is
+    // taken as it is kept, even when it could not be typed here; any other
+    // name, a leftover row no feed is in included, that differs only in case
+    // from that of a category with feeds is taken as that one
+    // (matchCategory()).
     bool setFeedCategory(qint64 feedId, const QString &name, OrganizeChange *change = nullptr,
                          const std::optional<QString> &expectedPubkey = std::nullopt);
     // Gives the feed the tags of the comma-separated `list`
@@ -593,6 +601,17 @@ public:
 
     // The key two feed URLs share when they are the same subscription.
     static QString urlKey(const QString &url);
+    // The category of `names` that the name `typed`, trimmed, means when a
+    // user types it in, ignoring case, as the sources show every heading in
+    // capitals: one of exactly that name, or else one that differs only in
+    // case, other than `renamed`, the category being renamed, which may
+    // take another case of its own name. Of several that differ only in
+    // case, which a sync can bring and which are not merged, the one lowest
+    // by QString::operator<, in UTF-16 code-unit order: the first the
+    // sources show, as they sort the names ignoring case and keep those
+    // that tie so (SourceModel::setLibrary()).
+    // Null for none, a new name.
+    static QString matchCategory(const QStringList &names, const QString &typed, const QString &renamed = {});
     // `query` as an FTS5 MATCH expression that is only ever words: every
     // whitespace-separated term with a letter or digit in it, quoted as a
     // string, so none can be an operator (AND, OR, NOT, NEAR), a column
@@ -616,6 +635,9 @@ private:
     // the account `pubkey` only, failing when it is not the one set.
     bool updateSyncAccount(const QString &pubkey, const QString &assignments, const QVariantList &values);
     qint64 categoryId(const QString &name);
+    // The names of the categories some feed is in, which the sources show,
+    // in no order.
+    QStringList categoriesWithFeeds();
     // The categories and tags of `feedIds` that are still there, and the
     // categories of `names`, as Organization keeps them.
     std::optional<Organization> organization(const QList<qint64> &feedIds, const QStringList &names);

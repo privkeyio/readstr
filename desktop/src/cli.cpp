@@ -921,7 +921,8 @@ int organize(const QString &command, const QString &action, const QStringList &a
         return fail(command, rename ? QStringLiteral("rename needs a name and the new one")
                                     : QStringLiteral("delete needs a name"),
                     err);
-    const QString name = options.positional.at(0), to = options.positional.value(1).trimmed();
+    const QString name = options.positional.at(0);
+    QString to = options.positional.value(1).trimmed();
     Store store;
     if (!openStore(command, store, err))
         return 1;
@@ -937,6 +938,10 @@ int organize(const QString &command, const QString &action, const QStringList &a
         done = store.deleteCategory(name, &change);
     if (!done)
         return fail(command, store.lastError(), err);
+    // A category renamed to another case of one with feeds joins it under
+    // its spelling (Store::matchCategory()).
+    if (!tags && rename && !change.category.isEmpty())
+        to = change.category;
     if (options.json) {
         QJsonObject object = rename ? QJsonObject{{"from", name}, {"to", to}} : QJsonObject{{"name", name}};
         object.insert("feeds", change.feeds);

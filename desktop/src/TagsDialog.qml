@@ -126,7 +126,13 @@ Dialog {
         }
     }
 
-    onOpened: field.forceActiveFocus()
+    // As in CategoryDialog, the name a rename starts from is selected, so
+    // what is typed takes its place; a feed's list is added to.
+    onOpened: {
+        if (mode === "rename")
+            field.selectAll()
+        field.forceActiveFocus()
+    }
 
     contentItem: ColumnLayout {
         spacing: 6
