@@ -368,6 +368,28 @@ public:
     bool setRelayHints(qint64 id, const QStringList &relays);
     // The feed's tags as a subscription list carries them; none clears them.
     bool setFeedTags(qint64 id, const QStringList &tags);
+    // A feed an OPML import just added, by the URL it was stored under, and
+    // the tags its outline named.
+    struct ImportedTags {
+        qint64 id = 0;
+        QString url;
+        QStringList tags;
+    };
+    // Gives each feed of `tags`, in order, those of its tags that pass
+    // Sync::tagProblem() and are not the same as one kept before it by
+    // Sync::tagName(), as parseTagList() holds a new one but with no quote
+    // syntax, each tried on its own so one refused is left out, of its
+    // first Opml::maxTagsPerOutline, up to Sync::maxTagsPerFeed, marked as
+    // changed here as a typed change is (markSubscriptionsEdited()), with
+    // nothing to undo. Once what the tags kept add to the subscription list
+    // (each tag, and the feed's URL as the key of its entry in the list's
+    // tags) would come to more than maxImportedTagBytes, that feed and those
+    // after it get none, so one import cannot by its tags alone push the
+    // list past what relays take; the tags the library had already are not
+    // counted. How many tags it gave goes in *tagged. For feeds an OPML
+    // import just added, inside its transaction.
+    static constexpr qsizetype maxImportedTagBytes = 20000;
+    bool tagImportedFeeds(const QList<ImportedTags> &tags, int *tagged = nullptr);
     // Puts the feed in the category `name`, made if need be, as a
     // subscription list files it, marking nothing (PendingEdits).
     bool placeFeed(qint64 id, const QString &name);

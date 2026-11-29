@@ -2180,6 +2180,43 @@ private slots:
         QCOMPARE(feeds.value(0).tags, QStringList({"tech", "news"}));
     }
 
+    // An entry of the category attribute that is a folder path, as OPML 2.0
+    // allows, is not a tag, and those past maxTagsPerOutline are not read.
+    void opmlSkipsFolderPathsAndCapsTags()
+    {
+        auto feeds = Opml::parse("<opml><body><outline type=\"rss\" text=\"A\" xmlUrl=\"https://a.com/feed\" "
+                                 "category=\"/Tech/News, tech, /, a/b\"/></body></opml>");
+        QCOMPARE(feeds.value(0).tags, QStringList({"tech", "a/b"}));
+        QByteArray many;
+        for (int i = 0; i < Opml::maxTagsPerOutline * 3; ++i)
+            many += (i ? "," : "") + QByteArray("t") + QByteArray::number(i);
+        feeds = Opml::parse("<opml><body><outline type=\"rss\" text=\"A\" xmlUrl=\"https://a.com/feed\" category=\""
+                            + many + "\"/></body></opml>");
+        QCOMPARE(feeds.value(0).tags.size(), Opml::maxTagsPerOutline);
+        QCOMPARE(feeds.value(0).tags.last(), QString("t%1").arg(Opml::maxTagsPerOutline - 1));
+        // A long run of repeats is read only as far as the cap.
+        feeds = Opml::parse("<opml><body><outline type=\"rss\" text=\"A\" xmlUrl=\"https://a.com/feed\" category=\""
+                            + QByteArray("a,").repeated(1000000) + "\"/></body></opml>");
+        QCOMPARE(feeds.value(0).tags.size(), Opml::maxTagsPerOutline);
+    }
+
+    // A tag the category attribute cannot carry as it is, holding a comma,
+    // spaces around it, a leading slash, or what XML drops, is left out of
+    // an export rather than written as other tags; a feed with none left
+    // gets no attribute.
+    void opmlExportLeavesOutTagsItCannotCarry()
+    {
+        const QByteArray xml = Opml::build(
+            {{"RSS", "https://a.com/feed", "A", {}, {"ok", "a,b", " lead", "trail ", "/Tech", QString("x") + QChar(0xFFFE), "fine"}},
+             {"RSS", "https://b.com/feed", "B", {}, {"c,d", QString(QChar(0xFFFF))}}});
+        QVERIFY2(xml.contains("category=\"ok,fine\""), xml.constData());
+        QCOMPARE(xml.count("category="), 1);
+        const auto parsed = Opml::parse(xml);
+        QCOMPARE(parsed.size(), 2);
+        for (const Opml::Outline &outline : parsed)
+            QCOMPARE(outline.tags, (outline.xmlUrl == "https://a.com/feed" ? QStringList{"ok", "fine"} : QStringList()));
+    }
+
     void opmlRefusesMalformedAndHostileInput()
     {
         QString error;
@@ -2657,7 +2694,7 @@ private slots:
         QCOMPARE(run({"import", dir.path() + "/in.opml", "--json"}, out, err), 0);
         QVERIFY2(err.isEmpty(), qPrintable(err));
         QCOMPARE(QJsonDocument::fromJson(out.toUtf8()).object(),
-                 QJsonObject({{"added", 2}, {"skipped", 1}, {"unsupported", 2}}));
+                 QJsonObject({{"added", 2}, {"skipped", 1}, {"unsupported", 2}, {"tags", 2}}));
         out.clear();
         QCOMPARE(run({"import", dir.path() + "/in.opml"}, out, err), 0);
         QVERIFY(out.startsWith("Imported 0 feeds (3 already subscribed"));
@@ -2666,6 +2703,7 @@ private slots:
         QCOMPARE(run({"export"}, out, err), 0);
         QVERIFY(out.contains("<opml version=\"2.0\">"));
         QVERIFY(out.contains("text=\"News &amp; Views\""));
+        QVERIFY2(out.contains("category=\"a,Tom &amp; Jerry\""), qPrintable(out));
         QCOMPARE(run({"export", dir.path() + "/out.opml"}, out, err), 0);
         QCOMPARE(QString::fromUtf8(fixtureAt(dir.path() + "/out.opml")), out);
 
@@ -2679,7 +2717,9 @@ private slots:
         QCOMPARE(feeds.size(), 2);
         QCOMPARE(feeds.at(0).toObject().value("title").toString(), QString("Daily"));
         QCOMPARE(feeds.at(0).toObject().value("category").toString(), QString("News & Views"));
+        QCOMPARE(feeds.at(0).toObject().value("tags").toArray(), (QJsonArray{"a", "Tom & Jerry"}));
         QVERIFY(feeds.at(1).toObject().value("category").isNull());
+        QCOMPARE(feeds.at(1).toObject().value("tags").toArray(), QJsonArray());
 
         QCOMPARE(run({"import", dir.path() + "/missing.opml"}, out, err), 1);
         QVERIFY(err.contains("cannot read"));
@@ -2697,7 +2737,7 @@ private slots:
         QString out, err;
         QCOMPARE(run({"import", dir.path() + "/in.opml", "--json"}, out, err), 0);
         QCOMPARE(QJsonDocument::fromJson(out.toUtf8()).object(),
-                 QJsonObject({{"added", 1}, {"skipped", 0}, {"unsupported", 1}}));
+                 QJsonObject({{"added", 1}, {"skipped", 0}, {"unsupported", 1}, {"tags", 0}}));
     }
 
     void cliKeepsTheTerminalSafe()
@@ -22067,6 +22107,207 @@ private slots:
         }
         urls.sort();
         QCOMPARE(urls, (QStringList{"https://a.invalid/feed", "https://b.invalid/feed"}));
+    }
+
+    // An OPML import gives a feed it adds the tags of its category
+    // attribute as tags changed here, to publish with the subscription
+    // list; a feed already subscribed keeps its own, and the category it
+    // files the new one under stays unmarked.
+    void opmlImportKeepsNewFeedTagsAsChangedHere()
+    {
+        QTemporaryDir dir;
+        Store store;
+        QVERIFY(store.open(dir.path() + "/readstr.db"));
+        QVERIFY(store.setSyncAccount(syncNpub(), syncPubkey(), {}));
+        const qint64 old = store.addFeed("https://old.invalid/feed", "Old");
+        QVERIFY(store.setFeedTags(old, {"mine"}));
+        QString error;
+        const QList<Opml::Outline> outlines =
+            Opml::parse("<opml><body><outline text=\"News\">"
+                        "<outline text=\"New\" xmlUrl=\"https://new.invalid/feed\" category=\"a, b\"/></outline>"
+                        "<outline text=\"Old\" xmlUrl=\"https://old.invalid/feed\" category=\"x\"/>"
+                        "</body></opml>",
+                        &error);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        const Library::Import imported = Library::importOutlines(store, outlines);
+        QVERIFY2(imported.error.isEmpty(), qPrintable(imported.error));
+        QCOMPARE(imported.added, 1);
+        QCOMPARE(imported.skipped, 1);
+        QCOMPARE(imported.tags, 2);
+        qint64 added = 0;
+        for (const Feed &each : store.feeds())
+            if (each.url == "https://new.invalid/feed")
+                added = each.id;
+        QVERIFY(added > 0);
+        const Feed feed = *store.feed(added);
+        QCOMPARE(feed.tags, (QStringList{"a", "b"}));
+        QVERIFY(feed.tagsEdit > 0);
+        QCOMPARE(feed.category, QString("News"));
+        QCOMPARE(feed.placementEdit, 0);
+        QCOMPARE(store.pendingEdits()->tags.keys(), QList<qint64>{added});
+        QVERIFY(store.pendingEdits()->placements.isEmpty());
+        QVERIFY(store.syncAccount().publishPending & publishBit(Sync::subscriptionsKind));
+        QCOMPARE(store.feed(old)->tags, QStringList{"mine"});
+        QCOMPARE(store.feed(old)->tagsEdit, 0);
+    }
+
+    // Of an imported feed's tags, each one a typed list would refuse is
+    // left out, as is one that shows as one before it, and the rest are
+    // kept, as they are spelled and in either case, up to the cap; a feed
+    // with none left has none, unmarked.
+    void opmlImportDropsInvalidTags()
+    {
+        QTemporaryDir dir;
+        Store store;
+        QVERIFY(store.open(dir.path() + "/readstr.db"));
+        QStringList many;
+        for (int i = 0; i < Sync::maxTagsPerFeed + 20; ++i)
+            many << QString("t%1").arg(i);
+        const QList<Opml::Outline> outlines{
+            {"A", "https://a.invalid/feed", {}, {},
+             {"ok", QString("bad") + QChar(0x202e), QString(Sync::maxTagLength + 1, 'x'), "ok", "two  spaces",
+              "\"quoted", "fine", QString("fi") + QChar(0x200B) + "ne", QString("fi") + QChar(0xAD) + "ne", "Fine"}},
+            {"B", "https://b.invalid/feed", {}, {}, {QString("bad") + QChar(0x7)}},
+            {"C", "https://c.invalid/feed", {}, {}, many}};
+        const Library::Import imported = Library::importOutlines(store, outlines);
+        QVERIFY2(imported.error.isEmpty(), qPrintable(imported.error));
+        QCOMPARE(imported.added, 3);
+        QHash<QString, Feed> byUrl;
+        for (const Feed &feed : store.feeds())
+            byUrl.insert(feed.url, feed);
+        QCOMPARE(byUrl.value("https://a.invalid/feed").tags, (QStringList{"ok", "\"quoted", "fine", "Fine"}));
+        QVERIFY(byUrl.value("https://a.invalid/feed").tagsEdit > 0);
+        QVERIFY(byUrl.value("https://b.invalid/feed").tags.isEmpty());
+        QCOMPARE(byUrl.value("https://b.invalid/feed").tagsEdit, 0);
+        QCOMPARE(byUrl.value("https://c.invalid/feed").tags, many.mid(0, Sync::maxTagsPerFeed));
+        QCOMPARE(imported.tags, 4 + Sync::maxTagsPerFeed);
+    }
+
+    // Each tag of an imported feed is checked on its own, and only the first
+    // Opml::maxTagsPerOutline are looked at, so a long run of repeats that
+    // never fills the feed's tags costs no more than that.
+    void opmlImportBoundsTheTagsItChecks()
+    {
+        QTemporaryDir dir;
+        Store store;
+        QVERIFY(store.open(dir.path() + "/readstr.db"));
+        QStringList kept;
+        for (int i = 0; i < Sync::maxTagsPerFeed - 1; ++i)
+            kept << QString("k%1").arg(i);
+        QStringList flood = kept, within = kept;
+        for (int i = 0; i < 100000; ++i)
+            flood << "k0";
+        flood << "late";
+        for (int i = 0; i < Opml::maxTagsPerOutline - Sync::maxTagsPerFeed; ++i)
+            within << "k0";
+        within << "late";
+        QElapsedTimer timer;
+        timer.start();
+        const Library::Import imported = Library::importOutlines(
+            store, {{"A", "https://a.invalid/feed", {}, {}, flood}, {"B", "https://b.invalid/feed", {}, {}, within}});
+        QVERIFY2(imported.error.isEmpty(), qPrintable(imported.error));
+        QVERIFY2(timer.elapsed() < 20000, qPrintable(QString::number(timer.elapsed())));
+        QHash<QString, Feed> byUrl;
+        for (const Feed &feed : store.feeds())
+            byUrl.insert(feed.url, feed);
+        QCOMPARE(byUrl.value("https://a.invalid/feed").tags, kept);
+        QCOMPARE(byUrl.value("https://b.invalid/feed").tags, kept + QStringList{"late"});
+    }
+
+    // The tags an import adds take at most Store::maxImportedTagBytes of the
+    // subscription list; the feed that would go past it, and those after
+    // it, get none, so the list still fits what relays take.
+    void opmlImportBoundsTheTagBytesItAdds()
+    {
+        QTemporaryDir dir;
+        Store store;
+        QVERIFY(store.open(dir.path() + "/readstr.db"));
+        QStringList big;
+        for (int i = 0; i < 50; ++i)
+            big << QString("%1").arg(i, 3, 10, QChar('0')) + QString(197, 'x');
+        const Library::Import imported = Library::importOutlines(store, {{"A", "https://a.invalid/feed", {}, {}, big},
+                                                                         {"B", "https://b.invalid/feed", {}, {}, big},
+                                                                         {"C", "https://c.invalid/feed", {}, {}, {"small"}}});
+        QVERIFY2(imported.error.isEmpty(), qPrintable(imported.error));
+        QCOMPARE(imported.added, 3);
+        QCOMPARE(imported.tags, 50);
+        QHash<QString, Feed> byUrl;
+        for (const Feed &feed : store.feeds())
+            byUrl.insert(feed.url, feed);
+        QCOMPARE(byUrl.value("https://a.invalid/feed").tags, big);
+        QVERIFY(byUrl.value("https://b.invalid/feed").tags.isEmpty());
+        QCOMPARE(byUrl.value("https://b.invalid/feed").tagsEdit, 0);
+        QVERIFY(byUrl.value("https://c.invalid/feed").tags.isEmpty());
+    }
+
+    // Imported with no account set, the tags are marked as changed here, so
+    // the first account to sign in keeps them and publishes them, and
+    // another one after it drops them, as it does tags typed here.
+    void opmlImportedTagsSurviveTheFirstSignIn()
+    {
+        QTemporaryDir dir;
+        Store store;
+        QVERIFY(store.open(dir.path() + "/readstr.db"));
+        const Library::Import imported =
+            Library::importOutlines(store, {{"A", "https://a.invalid/feed", {}, {}, {"a", "b"}}});
+        QVERIFY2(imported.error.isEmpty(), qPrintable(imported.error));
+        const qint64 id = store.feeds().value(0).id;
+        QVERIFY(store.setSyncAccount(syncNpub(), syncPubkey(), {}));
+        QCOMPARE(store.feed(id)->tags, (QStringList{"a", "b"}));
+        QVERIFY(store.feed(id)->tagsEdit > 0);
+        QVERIFY(store.syncAccount().publishPending & publishBit(Sync::subscriptionsKind));
+        const QString other(64, 'd');
+        QVERIFY(store.setSyncAccount(Nip19::npub(other), other, {}, true));
+        QVERIFY(store.feed(id)->tags.isEmpty());
+        QCOMPARE(store.feed(id)->tagsEdit, 0);
+    }
+
+    // A feed a pulled subscription list adds takes the list's tags as they
+    // came, not as changed here, so a later list from the web app still
+    // replaces them.
+    void syncPullAddsFeedsWithoutMarkingTags()
+    {
+        const qint64 now = 1800000000;
+        QTemporaryDir dir;
+        Store store;
+        QVERIFY(store.open(dir.path() + "/readstr.db"));
+        QVERIFY(store.setSyncAccount(syncNpub(), syncPubkey(), {}));
+        const QString a = "https://a.invalid/feed";
+        const QJsonObject event = syncEvent(Sync::subscriptionsKind, Sync::subscriptionsTag,
+                                            QJsonObject{{"rss", QJsonArray{a}},
+                                                        {"nostr", QJsonArray()},
+                                                        {"tags", QJsonObject{{a, QJsonArray{"web"}}}},
+                                                        {"lastUpdated", now - 100}},
+                                            now - 100);
+        const Sync::Outcome outcome = Sync::apply(store, store.syncAccount(), syncResult({event}));
+        QVERIFY2(outcome.error.isEmpty(), qPrintable(outcome.error));
+        QCOMPARE(outcome.added, 1);
+        const Feed feed = store.feeds().value(0);
+        QCOMPARE(feed.tags, QStringList{"web"});
+        QCOMPARE(feed.tagsEdit, 0);
+        QVERIFY(store.pendingEdits()->isEmpty());
+    }
+
+    // An exported OPML file carries each feed's tags in its category
+    // attribute, escaped, so they come back when it is parsed.
+    void opmlExportWritesTags()
+    {
+        QTemporaryDir dir;
+        Store store;
+        QVERIFY(store.open(dir.path() + "/readstr.db"));
+        const qint64 tagged = store.addFeed("https://a.invalid/feed", "A", "News");
+        store.addFeed("https://b.invalid/feed", "B");
+        const QStringList tags{"Tom & Jerry", "say \"hi\"", "<b>"};
+        QVERIFY(store.setFeedTags(tagged, tags));
+        QString error;
+        const QByteArray opml = Library::exportOpml(store, &error);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QVERIFY2(opml.contains("category=\"Tom &amp; Jerry,say &quot;hi&quot;,&lt;b&gt;\""), opml.constData());
+        const QList<Opml::Outline> outlines = Opml::parse(opml, &error);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QCOMPARE(outlines.size(), 2);
+        for (const Opml::Outline &outline : outlines)
+            QCOMPARE(outline.tags, outline.xmlUrl == "https://a.invalid/feed" ? tags : QStringList());
     }
 
     // A category renamed and tags set here go out in the next subscription

@@ -520,12 +520,16 @@ int importOpml(const QString &command, const QStringList &arguments, QTextStream
         markSubscriptionsPending(command, store, err);
 
     if (options.json)
-        printJson(QJsonObject{{"added", imported.added}, {"skipped", imported.skipped}, {"unsupported", imported.unsupported}},
+        printJson(QJsonObject{{"added", imported.added},
+                              {"skipped", imported.skipped},
+                              {"unsupported", imported.unsupported},
+                              {"tags", imported.tags}},
                   out);
     else
         out << "Imported " << imported.added << " feeds (" << imported.skipped << " already subscribed, "
-            << imported.unsupported
-            << " unsupported). Run 'readstr refresh' to fetch them.\n";
+            << imported.unsupported << " unsupported"
+            << (imported.tags > 0 ? QStringLiteral("; tags added: %1").arg(imported.tags) : QString())
+            << "). Run 'readstr refresh' to fetch them.\n";
     return 0;
 }
 

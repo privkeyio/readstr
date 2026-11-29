@@ -19,11 +19,17 @@ QString attribute(const QXmlStreamAttributes &attributes, const char *name) {
     return attributes.value(QLatin1String(name)).toString().trimmed();
 }
 
-QStringList tagsFrom(const QString &value) {
+QStringList tagsFrom(QStringView value) {
     QStringList tags;
-    for (const QString &tag : value.split(','))
-        if (!tag.trimmed().isEmpty())
-            tags << tag.trimmed();
+    for (qsizetype start = 0; start <= value.size() && tags.size() < Opml::maxTagsPerOutline;) {
+        qsizetype end = value.indexOf(u',', start);
+        if (end < 0)
+            end = value.size();
+        const QStringView tag = value.mid(start, end - start).trimmed();
+        if (!tag.isEmpty() && !tag.startsWith(u'/'))
+            tags << tag.toString();
+        start = end + 1;
+    }
     return tags;
 }
 
@@ -58,7 +64,7 @@ void walk(QXmlStreamReader &xml, const QString &folder, int depth, Walk &state) 
         QString npub = attribute(attributes, "nostr");
         if (npub.isEmpty())
             npub = attribute(attributes, "npub");
-        const QStringList tags = tagsFrom(attribute(attributes, "category"));
+        const QStringList tags = tagsFrom(attributes.value(QLatin1String("category")));
 
         if (attribute(attributes, "type").toLower() == QLatin1String("nostr") || !npub.isEmpty()) {
             const QString value = npub.isEmpty() ? xmlUrl : npub;
@@ -108,8 +114,14 @@ void writeFeed(QXmlStreamWriter &writer, const Opml::ExportFeed &feed) {
     writer.writeAttribute("text", text);
     writer.writeAttribute("title", text);
     writer.writeAttribute(nostr ? "nostr" : "xmlUrl", xmlSafe(feed.url));
-    if (!feed.tags.isEmpty())
-        writer.writeAttribute("category", xmlSafe(feed.tags.join(',')));
+    // Only the tags parse() reads back as they are.
+    QStringList tags;
+    for (const QString &tag : feed.tags)
+        if (!tag.isEmpty() && !tag.contains(QLatin1Char(',')) && !tag.startsWith(QLatin1Char('/'))
+            && tag.trimmed() == tag && xmlSafe(tag) == tag)
+            tags << tag;
+    if (!tags.isEmpty())
+        writer.writeAttribute("category", tags.join(QLatin1Char(',')));
 }
 }
 

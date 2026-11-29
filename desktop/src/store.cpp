@@ -27,6 +27,8 @@
 
 #include "feedparser.h"
 #include "markdown.h"
+#include "nostrevent.h"
+#include "opml.h"
 #include "paths.h"
 #include "sanitizer.h"
 #include "sync.h"
@@ -1209,6 +1211,71 @@ bool Store::setFeedTags(qint64 id, const QStringList &tags) {
     query.addBindValue(value);
     query.addBindValue(id);
     return query.exec() || fail(query.lastError().text());
+}
+
+bool Store::tagImportedFeeds(const QList<ImportedTags> &tags, int *tagged) {
+    if (tagged)
+        *tagged = 0;
+    QList<qint64> ids;
+    QHash<qint64, QStringList> cleaned;
+    qsizetype budget = maxImportedTagBytes;
+    int count = 0;
+    // A string's bytes in the subscription list's content, quoted and
+    // escaped once there and again in the event.
+    const auto listBytes = [](const QString &text) {
+        return NostrEvent::jsonString(QString::fromUtf8(NostrEvent::jsonString(text))).size() - 2;
+    };
+    for (const auto &[id, url, candidates] : tags) {
+        // Each one checked on its own as parseTagList() checks a new one,
+        // so the cost of a candidate is its own length.
+        QStringList kept;
+        QSet<QString> seen, names;
+        qsizetype cost = 0;
+        int examined = 0;
+        for (const QString &candidate : candidates) {
+            if (kept.size() >= Sync::maxTagsPerFeed || examined++ >= Opml::maxTagsPerOutline)
+                break;
+            const QString tag = candidate.trimmed();
+            if (tag.isEmpty() || seen.contains(tag) || !Sync::tagProblem(tag).isEmpty())
+                continue;
+            const QString name = Sync::tagName(tag);
+            if (names.contains(name))
+                continue;
+            seen.insert(tag);
+            names.insert(name);
+            kept << tag;
+            // With its comma in the feed's array.
+            cost += listBytes(tag) + 1;
+        }
+        if (kept.isEmpty())
+            continue;
+        // The feed's entry in the list's tags: its URL as the key, the
+        // colon, the brackets, and its comma.
+        cost += listBytes(url) + 4;
+        if (cost > budget)
+            break;
+        budget -= cost;
+        ids << id;
+        cleaned.insert(id, kept);
+        count += kept.size();
+    }
+    if (cleaned.isEmpty())
+        return true;
+    const SyncAccount account = syncAccount();
+    if (!m_error.isEmpty())
+        return false;
+    const auto before = organization(ids, {});
+    if (!before)
+        return false;
+    for (const qint64 id : std::as_const(ids))
+        if (!setFeedTags(id, cleaned.value(id)))
+            return false;
+    const auto after = organization(ids, {});
+    if (!after || !markSubscriptionsEdited(account.pubkey, *before, *after))
+        return false;
+    if (tagged)
+        *tagged = count;
+    return true;
 }
 
 bool Store::placeFeed(qint64 id, const QString &name) {

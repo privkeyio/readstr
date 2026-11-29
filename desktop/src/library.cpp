@@ -269,6 +269,7 @@ Import importOutlines(Store &store, const QList<Opml::Outline> &outlines,
             (isNostrFeed(feed) ? npubs : existing) << feed.url;
         const Opml::Plan plan = Opml::plan(supported, existing, npubs);
         result.skipped = plan.skipped;
+        QList<Store::ImportedTags> tags;
         for (const Opml::Outline &outline : plan.toAdd) {
             bool created = false;
             const qint64 id = store.addFeed(outline.xmlUrl, outline.title, outline.folder, &created);
@@ -277,9 +278,11 @@ Import importOutlines(Store &store, const QList<Opml::Outline> &outlines,
             const QStringList relays = hints.value(outline.npub);
             if (created && !relays.isEmpty() && !store.setRelayHints(id, relays))
                 return false;
+            if (created && !outline.tags.isEmpty())
+                tags.append({id, outline.xmlUrl, outline.tags});
             result.added += created;
         }
-        return true;
+        return store.tagImportedFeeds(tags, &result.tags);
     });
     if (!saved) {
         result = Import{};
@@ -298,7 +301,7 @@ QByteArray exportOpml(Store &store, QString *error) {
     QList<Opml::ExportFeed> exported;
     for (const Feed &feed : feeds)
         exported << Opml::ExportFeed{isNostrFeed(feed) ? QStringLiteral("NOSTR") : QStringLiteral("RSS"), feed.url,
-                                     feed.title, feed.category, {}};
+                                     feed.title, feed.category, feed.tags};
     return Opml::build(exported);
 }
 

@@ -35,6 +35,11 @@
     "many": "%n de feeds importados (%1 já assinados, %2 ainda sem suporte)",
     "other": "%n feeds importados (%1 já assinados, %2 ainda sem suporte)"
   },
+  "Imported %n feeds (%1 already subscribed, %2 not supported yet; tags added: %3)": {
+    "one": "%n feed importado (%1 já assinados, %2 ainda sem suporte; tags adicionadas: %3)",
+    "many": "%n de feeds importados (%1 já assinados, %2 ainda sem suporte; tags adicionadas: %3)",
+    "other": "%n feeds importados (%1 já assinados, %2 ainda sem suporte; tags adicionadas: %3)"
+  },
   "Only local files can be written": "Só é possível gravar arquivos locais",
   "OPML files": "Arquivos OPML",
   "All files": "Todos os arquivos",

@@ -91,6 +91,8 @@ struct Import {
     int skipped = 0;
     // Outlines that are neither a web feed nor an npub.
     int unsupported = 0;
+    // Tags the feeds added took from their outlines.
+    int tags = 0;
     // The gate said to add nothing, so nothing was.
     bool stopped = false;
     QString error;
@@ -100,16 +102,20 @@ struct Import {
 // opened. Null with the reason in `error` when it cannot.
 std::optional<QList<Opml::Outline>> readOpml(const QString &path, QString *error);
 // Adds the feeds the outlines list that are not subscribed yet, all of them
-// or, when one cannot be saved, none; folders become categories. `gate`,
-// when set, runs first inside the same transaction, so what it reads cannot
-// change before the feeds are added and what it writes commits with them:
-// it returns false on a store failure, which rolls everything back, and
-// sets *proceed to false to add nothing.
+// or, when one cannot be saved, none; folders become categories, and a new
+// feed's tags are kept as tags changed here (Store::tagImportedFeeds()).
+// Only a new feed takes tags; one subscribed already keeps its own.
+// `gate`, when set, runs first inside the same transaction, so what it reads
+// cannot change before the feeds are added and what it writes commits with
+// them: it returns false on a store failure, which rolls everything back,
+// and sets *proceed to false to add nothing.
 Import importOutlines(Store &store, const QList<Opml::Outline> &outlines,
                       const std::function<bool(bool *proceed)> &gate = {});
 // readOpml() and then importOutlines().
 Import importFile(Store &store, const QString &path);
-// The subscriptions as OPML, or null with the reason in `error`.
+// The subscriptions as OPML, or null with the reason in `error`. Each feed's
+// tags go in its `category` attribute, save those it cannot carry as they
+// are (a tag that holds a comma, for one; see opml.h), which are left out.
 QByteArray exportOpml(Store &store, QString *error);
 // Writes beside `path` and renames over it, so a failure never leaves half a
 // file, with mode 0600 before any data goes in: the list is private.
