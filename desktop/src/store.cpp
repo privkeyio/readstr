@@ -2704,16 +2704,22 @@ QString Store::matchCategory(const QStringList &names, const QString &typed, con
     return found;
 }
 
-namespace {
-// The names of the categories some feed is in, which the sources show.
-QStringList shownCategories(const QList<Feed> &feeds) {
+QStringList Store::categoriesWithFeeds() {
+    m_error.clear();
+    QSqlQuery query(m_db);
+    if (!query.exec(QStringLiteral("SELECT DISTINCT c.name FROM feeds f JOIN categories c ON c.id = f.category_id"
+                                   " WHERE c.name <> ''"))) {
+        fail(query.lastError().text());
+        return {};
+    }
     QStringList names;
-    for (const Feed &feed : feeds)
-        if (!feed.category.isEmpty())
-            names << feed.category;
-    names.removeDuplicates();
+    while (query.next())
+        names << query.value(0).toString();
+    if (query.lastError().isValid()) {
+        fail(query.lastError().text());
+        return {};
+    }
     return names;
-}
 }
 
 bool Store::renameCategory(const QString &from, const QString &to, OrganizeChange *change,
@@ -2726,10 +2732,10 @@ bool Store::renameCategory(const QString &from, const QString &to, OrganizeChang
         return fail(why);
     return reorganize(
         [&](Organization &target, OrganizeChange &done) {
-            const QList<Feed> feeds = this->feeds();
+            const QStringList shown = categoriesWithFeeds();
             if (!m_error.isEmpty())
                 return false;
-            const QString match = matchCategory(shownCategories(feeds), to, from);
+            const QString match = matchCategory(shown, to, from);
             const QString name = match.isNull() ? to.trimmed() : match;
             done.category = name;
             const auto found = organization({}, {from, name});
@@ -2741,6 +2747,9 @@ bool Store::renameCategory(const QString &from, const QString &to, OrganizeChang
                 return fail(Sync::noSuchCategory(from));
             if (from == name)
                 return true;
+            const QList<Feed> feeds = this->feeds();
+            if (!m_error.isEmpty())
+                return false;
             for (const Feed &feed : feeds)
                 if (feed.category == from)
                     target.feeds.insert(feed.id, {name, feed.tags});
@@ -2806,10 +2815,9 @@ bool Store::setFeedCategory(qint64 feedId, const QString &name, OrganizeChange *
             // feeds only, so a row no feed is in any more does not make a
             // look-alike of one that has them.
             if (!category.isEmpty()) {
-                const QList<Feed> feeds = this->feeds();
+                const QStringList shown = categoriesWithFeeds();
                 if (!m_error.isEmpty())
                     return false;
-                const QStringList shown = shownCategories(feeds);
                 if (!shown.contains(category))
                     if (const QString match = matchCategory(shown, category); !match.isNull())
                         category = match;

@@ -635,6 +635,9 @@ private:
     // the account `pubkey` only, failing when it is not the one set.
     bool updateSyncAccount(const QString &pubkey, const QString &assignments, const QVariantList &values);
     qint64 categoryId(const QString &name);
+    // The names of the categories some feed is in, which the sources show,
+    // in no order.
+    QStringList categoriesWithFeeds();
     // The categories and tags of `feedIds` that are still there, and the
     // categories of `names`, as Organization keeps them.
     std::optional<Organization> organization(const QList<qint64> &feedIds, const QStringList &names);
