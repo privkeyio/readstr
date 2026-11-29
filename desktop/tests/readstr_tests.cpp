@@ -24059,7 +24059,8 @@ private:
             items << item->childItems();
             if (!item->inherits("QQuickText"))
                 continue;
-            const bool overflows = item->property("wrapMode").toInt() == 0 && item->property("elide").toInt() == 0
+            const bool overflows = item->property("wrapMode").toInt() == 0
+                                   && item->property("elide").toInt() == Qt::ElideNone
                                    && item->width() + 0.5 < item->implicitWidth();
             if (overflows || item->property("truncated").toBool())
                 cut << QString("%1 (%2 < %3)")
