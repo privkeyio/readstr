@@ -3,6 +3,7 @@
 #include <QCoreApplication>
 #include <QGuiApplication>
 #include <QIcon>
+#include <QLocale>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
@@ -33,6 +34,9 @@ int main(int argc, char *argv[]) {
         QCoreApplication app(argc, argv);
         app.setApplicationName("readstr");
         app.setApplicationVersion(Cli::version);
+        // The CLI installs no translator and speaks English, so the numbers
+        // in the messages it shares with the window (%L1) are plain too.
+        QLocale::setDefault(QLocale::c());
         QTextStream out(stdout), err(stderr);
         const int code = Cli::finish(Cli::run(arguments, out, err), out, err);
         return std::fflush(stdout) != 0 || std::ferror(stdout) ? 1 : code;

@@ -241,9 +241,9 @@ std::optional<SavedView> build(const Draft &draft, const SavedView *base, QStrin
     if (name.isEmpty())
         return refuse(tr("A view needs a name"));
     if (name.size() > maxNameLength)
-        return refuse(tr("A view's name can be at most %1 characters").arg(maxNameLength));
+        return refuse(tr("A view's name can be at most %L1 characters").arg(maxNameLength));
     if (icon.size() > maxIconLength)
-        return refuse(tr("A view's icon can be at most %1 characters").arg(maxIconLength));
+        return refuse(tr("A view's icon can be at most %L1 characters").arg(maxIconLength));
     if (!QStringList{"all", "unread", "read"}.contains(draft.readState))
         return refuse(tr("A view lists all, unread, or read articles"));
     if (!QStringList{"newest", "oldest"}.contains(draft.sort))
@@ -263,9 +263,9 @@ std::optional<SavedView> build(const Draft &draft, const SavedView *base, QStrin
         QStringList tags = draft.tags;
         const Fit fit = fitWords(tags);
         if (fit == Fit::TooMany)
-            return refuse(tr("A view can have at most %1 tags").arg(maxWords));
+            return refuse(tr("A view can have at most %L1 tags").arg(maxWords));
         if (fit == Fit::TooLong)
-            return refuse(tr("A tag can be at most %1 characters").arg(maxWordLength));
+            return refuse(tr("A tag can be at most %L1 characters").arg(maxWordLength));
         if (tags.isEmpty())
             return refuse(tr("Pick at least one tag"));
         for (const QString &tag : std::as_const(tags))
@@ -278,13 +278,13 @@ std::optional<SavedView> build(const Draft &draft, const SavedView *base, QStrin
 
     QStringList include = draft.include, exclude = draft.exclude;
     switch (fitWords(include)) {
-    case Fit::TooMany: return refuse(tr("A view can have at most %1 keywords").arg(maxWords));
-    case Fit::TooLong: return refuse(tr("A keyword can be at most %1 characters").arg(maxWordLength));
+    case Fit::TooMany: return refuse(tr("A view can have at most %L1 keywords").arg(maxWords));
+    case Fit::TooLong: return refuse(tr("A keyword can be at most %L1 characters").arg(maxWordLength));
     case Fit::Fits: break;
     }
     switch (fitWords(exclude)) {
-    case Fit::TooMany: return refuse(tr("A view can have at most %1 mute words").arg(maxWords));
-    case Fit::TooLong: return refuse(tr("A mute word can be at most %1 characters").arg(maxWordLength));
+    case Fit::TooMany: return refuse(tr("A view can have at most %L1 mute words").arg(maxWords));
+    case Fit::TooLong: return refuse(tr("A mute word can be at most %L1 characters").arg(maxWordLength));
     case Fit::Fits: break;
     }
 
@@ -326,7 +326,7 @@ qsizetype indexOf(const QList<SavedView> &views, const QString &id) {
 QString changedMeanwhile() { return tr("The view changed; try again"); }
 
 QString full(const QList<SavedView> &views) {
-    return views.size() >= Sync::maxViews ? tr("There can be at most %1 saved views").arg(Sync::maxViews) : QString();
+    return views.size() >= Sync::maxViews ? tr("There can be at most %L1 saved views").arg(Sync::maxViews) : QString();
 }
 
 QString add(QList<SavedView> &views, const SavedView &view, qsizetype index) {

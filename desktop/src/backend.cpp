@@ -8,9 +8,13 @@
 #include <QImageReader>
 #include <QPointer>
 #include <QProcess>
+#include <QQuickTextDocument>
 #include <QRandomGenerator>
 #include <QScopeGuard>
 #include <QStandardPaths>
+#include <QTextBlock>
+#include <QTextCursor>
+#include <QTextDocument>
 #include <algorithm>
 
 #include "filepicker.h"
@@ -606,6 +610,42 @@ void Backend::renderArticle() {
     m_articleImages = found;
 }
 
+void Backend::orientParagraphs(QQuickTextDocument *document) const {
+    QTextDocument *text = document ? document->textDocument() : nullptr;
+    if (!text)
+        return;
+    // Every edit runs the reader's onTextChanged, which calls this again:
+    // one edit per paragraph would nest as deep as the article is long and
+    // lay it all out each time. So the changes are one edit, begun only
+    // once there is one to make, as even an empty edit counts as a change.
+    QTextCursor edit;
+    for (QTextBlock block = text->begin(); block.isValid(); block = block.next()) {
+        if (block.blockFormat().layoutDirection() != Qt::LayoutDirectionAuto)
+            continue;
+        Qt::LayoutDirection direction = Qt::LayoutDirectionAuto;
+        for (const char32_t point : block.text().toUcs4()) {
+            const QChar::Direction kind = QChar::direction(point);
+            if (kind == QChar::DirL)
+                direction = Qt::LeftToRight;
+            else if (kind == QChar::DirR || kind == QChar::DirAL)
+                direction = Qt::RightToLeft;
+            if (direction != Qt::LayoutDirectionAuto)
+                break;
+        }
+        if (direction == Qt::LayoutDirectionAuto)
+            continue;
+        QTextBlockFormat format;
+        format.setLayoutDirection(direction);
+        if (edit.isNull()) {
+            edit = QTextCursor(text);
+            edit.beginEditBlock();
+        }
+        QTextCursor(block).mergeBlockFormat(format);
+    }
+    if (!edit.isNull())
+        edit.endEditBlock();
+}
+
 void Backend::loadArticleImages() {
     if (!hasArticle() || articleImagesShown())
         return;
@@ -1013,7 +1053,7 @@ Backend::Finished Backend::dropUndoOnFailure(const std::shared_ptr<UndoCommand> 
 std::shared_ptr<Backend::UndoCommand> Backend::pushReadsUndo(const std::shared_ptr<const QList<ReadChange>> &changes,
                                                              const std::shared_ptr<const qsizetype> &count) {
     auto command = std::make_shared<UndoCommand>();
-    command->label = [count] { return tr("marked %n articles read", nullptr, int(*count)); };
+    command->label = [count] { return tr("marked %Ln articles read", nullptr, int(*count)); };
     command->apply = [this, changes, state = command->state](bool undo, const Finished &finished) {
         restoreReads(changes, undo, state, finished);
     };
@@ -1200,8 +1240,8 @@ void Backend::markViewRead() {
                 setStatus(failure.arg(result.error), true);
                 return;
             }
-            setStatus(tooLarge ? tr("Marked %n articles read (too large to undo)", nullptr, result.changed)
-                               : tr("Marked %n articles read", nullptr, result.changed));
+            setStatus(tooLarge ? tr("Marked %Ln articles read (too large to undo)", nullptr, result.changed)
+                               : tr("Marked %Ln articles read", nullptr, result.changed));
             if (result.changed > 0)
                 schedulePublish(Sync::readStatusKind);
             reloadCounts();
@@ -1317,7 +1357,7 @@ void Backend::subscribeFinished(const Library::Subscription &subscription) {
     const Feed feed = m_store.feed(subscription.id).value_or(Feed{});
     const QString title = Nip19::shortNpub(feed.title, feed.url);
     if (subscription.created) {
-        setStatus(tr("Subscribed to %1 (%n articles)", nullptr, subscription.added).arg(title));
+        setStatus(tr("Subscribed to %1 (%Ln articles)", nullptr, subscription.added).arg(title));
         schedulePublish(Sync::subscriptionsKind);
         if (subscription.markedRead > 0)
             schedulePublish(Sync::readStatusKind);
@@ -1576,10 +1616,10 @@ void Backend::refreshApplied(const Feed &feed, const Library::Refresh &outcome) 
     if (m_refreshFailed == 1)
         setStatus(tr("Cannot refresh %1").arg(m_firstFailure), true);
     else if (m_refreshFailed > 1)
-        setStatus(tr("%n feeds could not be refreshed, among them %1", nullptr, m_refreshFailed).arg(m_firstFailure),
+        setStatus(tr("%Ln feeds could not be refreshed, among them %1", nullptr, m_refreshFailed).arg(m_firstFailure),
                   true);
     else if (m_refreshAdded > 0)
-        setStatus(tr("%n new articles", nullptr, m_refreshAdded));
+        setStatus(tr("%Ln new articles", nullptr, m_refreshAdded));
     else
         setStatus(tr("No new articles"));
     // The library marked them to publish as it saved them.
@@ -2508,7 +2548,7 @@ void Backend::syncApplied(const Sync::Outcome &outcome, const QString &pubkey) {
         // before it said, such as a feed that cannot be refreshed.
         setStatus(refreshStatus->first, refreshStatus->second);
     } else {
-        setStatus(tr("Synced with Nostr: %n feeds added, %1 articles marked read", nullptr, added).arg(markedRead));
+        setStatus(tr("Synced with Nostr: %Ln feeds added, %L1 articles marked read", nullptr, added).arg(markedRead));
     }
     emit syncFinished();
     // A pull for the account in the window: the publish that waited on it
@@ -3001,13 +3041,14 @@ void Backend::importFrom(const QUrl &url) {
             }
             reloadLibrary();
             if (result.tags > 0)
-                setStatus(tr("Imported %n feeds (%1 already subscribed, %2 not supported yet; tags added: %3)",
+                setStatus(tr("Imported %Ln feeds (%L1 already subscribed, %L2 not supported yet; tags added: %L3)",
                              nullptr, result.added)
                               .arg(result.skipped)
                               .arg(result.unsupported)
                               .arg(result.tags));
             else
-                setStatus(tr("Imported %n feeds (%1 already subscribed, %2 not supported yet)", nullptr, result.added)
+                setStatus(tr("Imported %Ln feeds (%L1 already subscribed, %L2 not supported yet)", nullptr,
+                             result.added)
                               .arg(result.skipped)
                               .arg(result.unsupported));
             emit imported();
@@ -3035,7 +3076,7 @@ void Backend::exportTo(const QUrl &url) {
         setStatus(tr("Cannot export: %1").arg(error), true);
         return;
     }
-    setStatus(tr("Exported %n feeds to %1", nullptr, m_feedCount).arg(path));
+    setStatus(tr("Exported %Ln feeds to %1", nullptr, m_feedCount).arg(path));
 }
 
 void Backend::loadFilterRules() {
@@ -3071,7 +3112,7 @@ QString Backend::filterProblem(const QString &type, const QString &pattern) cons
     case KeywordFilter::Problem::None: return {};
     case KeywordFilter::Problem::Empty: return tr("Enter a word, a phrase, or a pattern");
     case KeywordFilter::Problem::TooLong:
-        return tr("A pattern can be at most %1 characters long").arg(KeywordFilter::maxPatternLength);
+        return tr("A pattern can be at most %L1 characters long").arg(KeywordFilter::maxPatternLength);
     case KeywordFilter::Problem::Invalid: return tr("This is not a valid regular expression: %1").arg(detail);
     case KeywordFilter::Problem::Unsupported:
         return tr("Regular expressions here cannot use lookarounds or backreferences");
@@ -3252,8 +3293,8 @@ void Backend::markFilterMatchesRead(const QString &ruleId) {
                 loadArticles();
                 return;
             }
-            setStatus(tooLarge ? tr("Marked %n articles read (too large to undo)", nullptr, result.changed)
-                               : tr("Marked %n articles read", nullptr, result.changed));
+            setStatus(tooLarge ? tr("Marked %Ln articles read (too large to undo)", nullptr, result.changed)
+                               : tr("Marked %Ln articles read", nullptr, result.changed));
             if (result.changed > 0)
                 schedulePublish(Sync::readStatusKind);
             reloadCounts();
@@ -3732,7 +3773,7 @@ int Backend::deleteCategory(const QString &name) {
              },
              failure,
              [this, shown](const OrganizeChange &change) {
-                 setStatus(tr("Deleted the category %1 (%n feeds left without one)", nullptr, change.feeds)
+                 setStatus(tr("Deleted the category %1 (%Ln feeds left without one)", nullptr, change.feeds)
                                .arg(shown));
              });
 }
@@ -3820,7 +3861,7 @@ int Backend::deleteTag(const QString &name) {
              },
              failure,
              [this, name](const OrganizeChange &change) {
-                 setStatus(tr("Deleted the tag %1 from %n feeds", nullptr, change.feeds).arg(name));
+                 setStatus(tr("Deleted the tag %1 from %Ln feeds", nullptr, change.feeds).arg(name));
              });
 }
 

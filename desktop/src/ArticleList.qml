@@ -71,7 +71,7 @@ Rectangle {
 
             Label {
                 Layout.fillWidth: true
-                text: qsTr("%n articles", "", backend.articles.count)
+                text: qsTr("%Ln articles", "", backend.articles.count)
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
                 font.pixelSize: 11
@@ -226,6 +226,7 @@ Rectangle {
                         Label {
                             visible: row.starred
                             text: "★"
+                            Accessible.name: qsTr("Starred")
                             textFormat: Text.PlainText
                             font.pixelSize: 12
                             color: theme.accent

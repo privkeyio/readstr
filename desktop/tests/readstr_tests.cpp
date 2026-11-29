@@ -13,11 +13,15 @@
 #include <QQmlContext>
 #include <QQmlEngine>
 #include <QQuickItem>
+#include <QQuickTextDocument>
 #include <QQuickWindow>
+#include <QTextBlock>
 #include <QTextDocument>
+#include <QTextLayout>
 #include <QDir>
 #include <QDirIterator>
 #include <QElapsedTimer>
+#include <QFontInfo>
 #include <QImageWriter>
 #include <QLocalServer>
 #include <QLocalSocket>
@@ -693,6 +697,39 @@ private slots:
         QCOMPARE(translator.translate("Main", "%n feeds", nullptr, 25), QString("%n лент"));
     }
 
+    // Counts and numbers in translated strings (%Ln, %L1) and QML's
+    // Qt.locale() follow the language Omarchy picked, not the system's,
+    // and follow it when it changes.
+    void numbersAndDatesFollowTheLanguage()
+    {
+        QTemporaryDir dir;
+        const LanguageGuard restore;
+        write(dir.path() + "/language", "en");
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        const auto uninstall = qScopeGuard([&] { QCoreApplication::removeTranslator(&translator); });
+        QQmlEngine engine;
+        const auto qml = [&](const QString &expression) { return engine.evaluate(expression).toString(); };
+        const QDate day(2026, 1, 20);
+        const QString date = "new Date(2026, 0, 20).toLocaleDateString(Qt.locale(), 1)";
+
+        QCOMPARE(QCoreApplication::translate("Backend", "Deleted the tag %1 from %Ln feeds", nullptr, 1234).arg("x"),
+                 QString("Deleted the tag x from 1,234 feeds"));
+        QCOMPARE(qml(date), QLocale("en").toString(day, QLocale::ShortFormat));
+
+        write(dir.path() + "/language", "ru");
+        QTRY_COMPARE(translator.language(), QString("ru"));
+        const QLocale russian("ru");
+        const QString thousands = russian.toString(1234);
+        QVERIFY(thousands != "1234");
+        QCOMPARE(QCoreApplication::translate("Backend", "Deleted the tag %1 from %Ln feeds", nullptr, 1234).arg("x"),
+                 QString("Тег x удалён у %1 лент").arg(thousands));
+        QVERIFY(QCoreApplication::translate("Sync", "A feed can have at most %L1 tags").arg(1234).contains(thousands));
+        QCOMPARE(qml("Qt.locale().name"), russian.name());
+        QCOMPARE(qml(date), russian.toString(day, QLocale::ShortFormat));
+        QCOMPARE(qml("(1234).toLocaleString(Qt.locale(), 'f', 0)"), thousands);
+    }
+
     void shippedCatalogsTranslateTheWindow_data()
     {
         QTest::addColumn<QString>("language");
@@ -708,6 +745,7 @@ private slots:
         QFETCH(QString, language);
         QFETCH(QString, expected);
         QTemporaryDir dir;
+        const LanguageGuard restore;
         write(dir.path() + "/language", language.toUtf8());
 
         Translator translator(dir.path() + "/language");
@@ -4254,32 +4292,14 @@ private slots:
         write(dir.path() + "/language", language.toUtf8());
         Translator translator(dir.path() + "/language");
 
-        static const QRegularExpression qmlString(QStringLiteral("qsTr\\(\"((?:[^\"\\\\]|\\\\.)*)\""));
-        static const QRegularExpression cppString(
-            QStringLiteral("(?:\\btr|translate)\\((?:\"[A-Za-z]+\",\\s*)?\"((?:[^\"\\\\]|\\\\.)*)\""));
-        QStringList strings;
-        QDirIterator qml(":/", {"*.qml"});
-        while (qml.hasNext()) {
-            QFile file(qml.next());
-            QVERIFY(file.open(QIODevice::ReadOnly));
-            for (const auto &match : qmlString.globalMatch(QString::fromUtf8(file.readAll())))
-                strings << match.captured(1);
-        }
-        const QString source = QFileInfo(QFINDTESTDATA("../src/backend.cpp")).absolutePath();
-        for (const char *name :
-             {"backend.cpp", "keystore.cpp", "sanitizer.cpp", "portalfilepicker.cpp", "remotesigner.cpp", "savedviews.cpp",
-              "signer.cpp", "sync.cpp"}) {
-            QFile file(source + "/" + name);
-            QVERIFY(file.open(QIODevice::ReadOnly));
-            for (const auto &match : cppString.globalMatch(QString::fromUtf8(file.readAll())))
-                strings << match.captured(1);
-        }
-        strings.removeDuplicates();
-        QVERIFY(strings.size() > 60);
+        QStringList problems;
+        const QStringList strings = everyTranslatedString(&problems);
+        QVERIFY2(problems.isEmpty(), qPrintable(problems.join("\n")));
+        QVERIFY(strings.size() > 400);
         QStringList missing;
         for (const QString &text : strings) {
             const QByteArray key = text.toUtf8();
-            if (translator.translate("Main", key.constData(), nullptr, text.contains("%n") ? 2 : -1).isNull())
+            if (translator.translate("Main", key.constData(), nullptr, counted(text) ? 2 : -1).isNull())
                 missing << text;
         }
         QVERIFY2(missing.isEmpty(), qPrintable(missing.join(" | ")));
@@ -4289,8 +4309,80 @@ private slots:
         write(englishDir.path() + "/language", "en");
         Translator english(englishDir.path() + "/language");
         for (const QString &text : strings)
-            if (text.contains("%n"))
+            if (counted(text))
                 QVERIFY2(!english.translate("Main", text.toUtf8().constData(), nullptr, 1).isNull(), qPrintable(text));
+    }
+
+    // A catalog keeps no string the sources no longer translate, as a
+    // reworded one would leave behind.
+    void catalogsHoldNoStaleKeys()
+    {
+        QStringList problems;
+        const QStringList strings = everyTranslatedString(&problems);
+        QVERIFY2(problems.isEmpty(), qPrintable(problems.join("\n")));
+        const QSet<QString> used(strings.cbegin(), strings.cend());
+        const QDir catalogs(QFileInfo(QFINDTESTDATA("../src/i18n/en.json")).absolutePath());
+        const QFileInfoList files = catalogs.entryInfoList({"*.json"}, QDir::Files, QDir::Name);
+        QVERIFY(files.size() >= 5);
+        QStringList stale;
+        for (const QFileInfo &info : files) {
+            QFile file(info.filePath());
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            QJsonParseError error;
+            const QJsonObject catalog = QJsonDocument::fromJson(file.readAll(), &error).object();
+            QVERIFY2(error.error == QJsonParseError::NoError, qPrintable(info.fileName()));
+            for (auto it = catalog.begin(); it != catalog.end(); ++it)
+                if (!used.contains(it.key()))
+                    stale << info.fileName() + ": " + it.key();
+        }
+        QVERIFY2(stale.isEmpty(), qPrintable(stale.join("\n")));
+    }
+
+    // Every translation, and every plural form of one, keeps the
+    // placeholders of its English string: a dropped %1 loses the name it
+    // stood for, and %1 for %L1 formats the number without the locale. A
+    // counted string has the plural forms its language tells apart.
+    void catalogsKeepThePlaceholders()
+    {
+        static const QRegularExpression placeholder(QStringLiteral("%L?(?:n|\\d+)"));
+        const auto placeholders = [](const QString &text) {
+            QStringList found;
+            for (const auto &match : placeholder.globalMatch(text))
+                found << match.captured();
+            found.sort();
+            return found;
+        };
+        // The CLDR categories of each language's whole counts, in the
+        // order QJsonObject::keys() gives them.
+        static const QHash<QString, QStringList> categories{{"en", {"one", "other"}},
+                                                            {"da", {"one", "other"}},
+                                                            {"pt", {"many", "one", "other"}},
+                                                            {"pt-BR", {"many", "one", "other"}},
+                                                            {"ru", {"few", "many", "one", "other"}}};
+        const QDir catalogs(QFileInfo(QFINDTESTDATA("../src/i18n/en.json")).absolutePath());
+        QStringList wrong;
+        for (const QFileInfo &info : catalogs.entryInfoList({"*.json"}, QDir::Files, QDir::Name)) {
+            QFile file(info.filePath());
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            const QJsonObject catalog = QJsonDocument::fromJson(file.readAll()).object();
+            QVERIFY(!catalog.isEmpty());
+            for (auto it = catalog.begin(); it != catalog.end(); ++it) {
+                const QStringList expected = placeholders(it.key());
+                const QJsonObject forms = it.value().toObject();
+                QMap<QString, QString> texts;
+                if (it.value().isString())
+                    texts.insert("", it.value().toString());
+                for (auto form = forms.begin(); form != forms.end(); ++form)
+                    texts.insert(form.key(), form.value().toString());
+                if (it.value().isObject() && categories.contains(info.baseName())
+                    && forms.keys() != categories.value(info.baseName()))
+                    wrong << QString("%1: %2: forms %3").arg(info.fileName(), it.key(), forms.keys().join(", "));
+                for (auto text = texts.cbegin(); text != texts.cend(); ++text)
+                    if (!text.value().isEmpty() && placeholders(text.value()) != expected)
+                        wrong << QString("%1: %2 [%3]: %4").arg(info.fileName(), it.key(), text.key(), text.value());
+            }
+        }
+        QVERIFY2(wrong.isEmpty(), qPrintable(wrong.join("\n")));
     }
 
     // The ? overlay lists every shortcut of the window, so a new Shortcut
@@ -4403,6 +4495,348 @@ private slots:
             }
             QVERIFY2(sawMarkAll, qPrintable(markAll));
         }
+    }
+
+    // A right-to-left language mirrors the window when Omarchy switches to
+    // it: the sources on the right, the reader on the left, and the menus
+    // and dialogs, which sit above the window's content, too. Arabic has no
+    // catalog yet, so the text stays English. An article keeps its own
+    // direction, paragraph by paragraph.
+    void rightToLeftLanguageMirrorsTheWindow()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        // Qt's own Arabic locale, not the one an Omarchy install would give.
+        const LanguageGuard restore;
+        qint64 feed = 0;
+        {
+            Store store;
+            QVERIFY(store.open());
+            feed = store.addFeed("https://first.example.com/feed", "First");
+            ParsedItem item;
+            item.guid = "mixed";
+            item.title = "Mixed";
+            item.url = "https://first.example.com/mixed";
+            item.content = QString::fromUtf8("<p>مرحبا بكم في القارئ</p><p>Hello, reader.</p>");
+            store.saveItems(feed, {item});
+        }
+        write(dir.path() + "/language", "en");
+        QTest::failOnWarning(QRegularExpression("Binding loop|qrc:/"));
+        LoadedWindow loaded(dir.path() + "/language");
+        QVERIFY(loaded.window);
+        QVERIFY(QTest::qWaitForWindowExposed(loaded.window));
+
+        const auto find = [&](const char *name) { return loaded.window->findChild<QQuickItem *>(name); };
+        const auto left = [](QQuickItem *item) { return item->mapToScene(QPointF(0, 0)).x(); };
+        QQuickItem *sources = find("sourcePane"), *articles = find("articleList"), *reader = find("readerPane");
+        QVERIFY(sources && articles && reader);
+        QVERIFY(left(sources) < left(articles));
+
+        write(dir.path() + "/language", "ar");
+        QTRY_COMPARE(loaded.translator->language(), QString("ar"));
+        QCOMPARE(QGuiApplication::layoutDirection(), Qt::RightToLeft);
+        QTRY_VERIFY(left(sources) > left(articles));
+        QVERIFY(left(articles) > left(reader));
+        QVERIFY(left(sources) + sources->width() >= loaded.window->width() - 1);
+        QVERIFY(left(reader) <= 1);
+
+        // A menu's items read from the right.
+        QObject *menu = loaded.window->findChild<QObject *>("appMenu");
+        QVERIFY(menu);
+        QVERIFY(QMetaObject::invokeMethod(menu, "open"));
+        QTRY_VERIFY(menu->property("opened").toBool());
+        QVERIFY(menu->property("mirrored").toBool());
+        QQuickItem *menuItem = nullptr;
+        QVERIFY(QMetaObject::invokeMethod(menu, "itemAt", Q_RETURN_ARG(QQuickItem *, menuItem), Q_ARG(int, 0)));
+        QVERIFY(menuItem && menuItem->property("mirrored").toBool());
+        QVERIFY(QMetaObject::invokeMethod(menu, "close"));
+        QTRY_VERIFY(!menu->property("visible").toBool());
+
+        // So do a dialog's buttons, Save on the left of Cancel.
+        QObject *tags = loaded.window->findChild<QObject *>("tagsDialog");
+        QVERIFY(tags);
+        QVERIFY(QMetaObject::invokeMethod(tags, "editFeed", Q_ARG(QVariant, QVariant(feed)),
+                                          Q_ARG(QVariant, QVariant(QString("First")))));
+        QTRY_VERIFY(tags->property("opened").toBool());
+        QVERIFY(tags->property("mirrored").toBool());
+        QQuickItem *save = find("tagsSave"), *cancel = find("tagsCancel");
+        QVERIFY(save && cancel);
+        QTRY_VERIFY(left(save) < left(cancel));
+        QVERIFY(QMetaObject::invokeMethod(tags, "close"));
+        QTRY_VERIFY(!tags->property("visible").toBool());
+
+        // The status bar's refresh count sits at the left end, past the
+        // status, which starts on the right.
+        QQuickItem *status = find("statusLabel"), *count = find("refreshCount");
+        QVERIFY(status && count);
+        count->setVisible(true);
+        QTRY_VERIFY(left(count) < left(status));
+
+        // The article: Arabic from the right, English from the left, each
+        // paragraph by its own text and not by the window.
+        loaded.backend->selectArticle(0);
+        QTRY_COMPARE(loaded.backend->articleTitle(), QString("Mixed"));
+        QQuickItem *body = find("articleBody");
+        QVERIFY(body);
+        auto *textDocument = body->property("textDocument").value<QQuickTextDocument *>();
+        QVERIFY(textDocument);
+        QTextDocument *document = textDocument->textDocument();
+        QTRY_VERIFY(document->toPlainText().contains("Hello"));
+        QTextBlock arabic, english;
+        for (QTextBlock block = document->begin(); block.isValid(); block = block.next()) {
+            if (block.text().contains(QString::fromUtf8("مرحبا")))
+                arabic = block;
+            else if (block.text().contains("Hello"))
+                english = block;
+        }
+        QVERIFY(arabic.isValid() && english.isValid());
+        QCOMPARE(arabic.textDirection(), Qt::RightToLeft);
+        QCOMPARE(english.textDirection(), Qt::LeftToRight);
+        QVERIFY(arabic.layout()->lineCount() > 0 && english.layout()->lineCount() > 0);
+        const QRectF arabicLine = arabic.layout()->lineAt(0).naturalTextRect();
+        const QRectF englishLine = english.layout()->lineAt(0).naturalTextRect();
+        QVERIFY2(englishLine.left() < 1, qPrintable(QString::number(englishLine.left())));
+        QVERIFY2(arabicLine.right() > body->width() - 2,
+                 qPrintable(QString("%1 of %2").arg(arabicLine.right()).arg(body->width())));
+    }
+
+    // Orienting a long article is one edit, not one per paragraph: each
+    // edit would run the reader's onTextChanged hook again, nested, until
+    // the script stack ran out, and lay the whole text out again each time.
+    void orientingALongArticleIsOneEdit_data()
+    {
+        QTest::addColumn<QString>("html");
+        QString paragraphs, table = "<table>";
+        for (int i = 0; i < 5000; ++i)
+            paragraphs += i % 2 ? QString("<p>Paragraph %1.</p>").arg(i) : QString::fromUtf8("<p>فقرة %1</p>").arg(i);
+        for (int row = 0; row < 1000; ++row) {
+            table += "<tr>";
+            for (int column = 0; column < 8; ++column)
+                table += column % 2 ? QString("<td>cell</td>") : QString::fromUtf8("<td>خلية</td>");
+            table += "</tr>";
+        }
+        QTest::newRow("5000 paragraphs") << paragraphs;
+        QTest::newRow("1000x8 table") << table + "</table>";
+    }
+
+    void orientingALongArticleIsOneEdit()
+    {
+        QFETCH(QString, html);
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        Backend backend;
+        QTest::failOnWarning(QRegularExpression("."));
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        QQmlComponent component(&engine);
+        component.setData("import QtQuick\n"
+                          "Window { width: 600; height: 400; visible: true\n"
+                          " property alias body: body\n"
+                          " TextEdit { id: body; width: 600; wrapMode: TextEdit.Wrap; textFormat: TextEdit.RichText\n"
+                          "  property int changes: 0\n"
+                          "  onTextChanged: { ++changes; backend.orientParagraphs(textDocument) } } }\n",
+                          QUrl("qrc:/probe.qml"));
+        std::unique_ptr<QObject> window(component.create());
+        QVERIFY2(window, qPrintable(component.errorString()));
+        QObject *body = window->property("body").value<QObject *>();
+        QVERIFY(body);
+
+        QElapsedTimer timer;
+        timer.start();
+        body->setProperty("text", html);
+        QVERIFY2(timer.elapsed() < 10000, qPrintable(QString("%1 ms").arg(timer.elapsed())));
+        // The text, the one edit orienting it, and nothing after.
+        QVERIFY2(body->property("changes").toInt() <= 3, qPrintable(body->property("changes").toString()));
+        QTextDocument *document = body->property("textDocument").value<QQuickTextDocument *>()->textDocument();
+        int oriented = 0;
+        for (QTextBlock block = document->begin(); block.isValid(); block = block.next())
+            oriented += block.blockFormat().layoutDirection() != Qt::LayoutDirectionAuto;
+        QVERIFY2(oriented >= 5000, qPrintable(QString::number(oriented)));
+    }
+
+    // A paragraph's direction is its first strong character's, counted by
+    // code point: an emoji before Arabic, or Adlam beyond the BMP, is not
+    // read as a left-to-right surrogate. A document already oriented is
+    // left alone, without another change for the reader to react to.
+    void orientParagraphsReadsCodePointsAndChangesOnlyOnce()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        Backend backend;
+        QQmlEngine engine;
+        QQmlComponent component(&engine);
+        component.setData("import QtQuick\nTextEdit { textFormat: TextEdit.RichText }\n", QUrl("qrc:/probe.qml"));
+        std::unique_ptr<QObject> body(component.create());
+        QVERIFY2(body, qPrintable(component.errorString()));
+        body->setProperty("text", QString::fromUtf8("<p>😀 مرحبا</p><p>\U0001E900\U0001E901\U0001E902</p>"
+                                                    "<p>😀 Hello</p><p>123</p>"));
+        auto *textDocument = body->property("textDocument").value<QQuickTextDocument *>();
+        QVERIFY(textDocument);
+        QTextDocument *document = textDocument->textDocument();
+        QSignalSpy changed(document, &QTextDocument::contentsChanged);
+
+        backend.orientParagraphs(textDocument);
+        QCOMPARE(changed.size(), 1);
+        QList<Qt::LayoutDirection> directions;
+        for (QTextBlock block = document->begin(); block.isValid(); block = block.next())
+            directions << block.blockFormat().layoutDirection();
+        QCOMPARE(directions, (QList<Qt::LayoutDirection>{Qt::RightToLeft, Qt::RightToLeft, Qt::LeftToRight,
+                                                         Qt::LayoutDirectionAuto}));
+
+        changed.clear();
+        backend.orientParagraphs(textDocument);
+        QCOMPARE(changed.size(), 0);
+    }
+
+    // Danish, Portuguese and Russian run longer than English, and every
+    // dialog, menu, and the status bar's count still shows them whole, at
+    // the window's smallest size: their widths follow the longest text.
+    void longTranslationsAreNotCutShort_data()
+    {
+        QTest::addColumn<QString>("language");
+        for (const char *language : {"da", "pt", "pt-BR", "ru"})
+            QTest::newRow(language) << language;
+    }
+
+    void longTranslationsAreNotCutShort()
+    {
+        QFETCH(QString, language);
+        // Widths mean nothing without a real font: the fallback draws
+        // every character as a wide box.
+        if (QFontInfo(QGuiApplication::font()).family().isEmpty())
+            QSKIP("no font to measure the text with");
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        const LanguageGuard restore;
+        const qint64 feed = seedLibrary().first;
+        write(dir.path() + "/language", language.toUtf8());
+        QTest::failOnWarning(QRegularExpression("Binding loop|qrc:/"));
+        LoadedWindow loaded(dir.path() + "/language");
+        QVERIFY(loaded.window);
+        QVERIFY(QTest::qWaitForWindowExposed(loaded.window));
+        QCOMPARE(loaded.translator->language(), language);
+        loaded.window->resize(loaded.window->minimumSize());
+        QTRY_COMPARE(loaded.window->width(), loaded.window->minimumWidth());
+
+        struct Open {
+            const char *name;
+            const char *method;
+            QVariantList arguments;
+        };
+        const QList<Open> dialogs{
+            {"addFeedDialog", "open", {}},
+            {"syncDialog", "open", {}},
+            {"settingsDialog", "open", {}},
+            {"filtersDialog", "open", {}},
+            {"viewDialog", "create", {}},
+            {"categoryDialog", "moveFeed", {feed, QString("First")}},
+            {"tagsDialog", "editFeed", {feed, QString("First")}},
+            {"unsubscribeDialog", "ask", {feed, QString("First")}},
+            {"deleteCategoryDialog", "ask", {QString("News"), QString("News")}},
+            {"deleteTagDialog", "ask", {QString("news")}},
+            {"deleteViewDialog", "ask", {QString("view"), QString("View")}},
+            {"appMenu", "open", {}},
+        };
+        for (const Open &open : dialogs) {
+            QObject *popup = loaded.window->findChild<QObject *>(open.name);
+            QVERIFY2(popup, open.name);
+            const QVariantList &values = open.arguments;
+            bool invoked = false;
+            if (values.isEmpty())
+                invoked = QMetaObject::invokeMethod(popup, open.method);
+            else if (values.size() == 1)
+                invoked = QMetaObject::invokeMethod(popup, open.method, Q_ARG(QVariant, values[0]));
+            else
+                invoked = QMetaObject::invokeMethod(popup, open.method, Q_ARG(QVariant, values[0]),
+                                                    Q_ARG(QVariant, values[1]));
+            QVERIFY2(invoked, open.name);
+            QTRY_VERIFY2(popup->property("opened").toBool(), open.name);
+            QQuickItem *content = popup->property("contentItem").value<QQuickItem *>();
+            QVERIFY2(content && content->parentItem(), open.name);
+            const QStringList cut = cutShort(content->parentItem());
+            QVERIFY2(cut.isEmpty(), qPrintable(QString("%1: %2").arg(open.name, cut.join(" | "))));
+            QVERIFY(QMetaObject::invokeMethod(popup, "close"));
+            QTRY_VERIFY2(!popup->property("visible").toBool(), open.name);
+        }
+
+        // However long the status, the count of feeds refreshed beside it
+        // keeps its room.
+        QQuickItem *status = loaded.window->findChild<QQuickItem *>("statusLabel");
+        QQuickItem *count = loaded.window->findChild<QQuickItem *>("refreshCount");
+        QVERIFY(status && count);
+        status->setProperty("text", QString("long status ").repeated(40));
+        count->setVisible(true);
+        QTRY_VERIFY(count->width() >= count->implicitWidth());
+        QVERIFY(count->implicitWidth() > 50);
+        // The status itself is cut short, which is how the check above
+        // would find a label that is.
+        QCOMPARE(cutShort(status).size(), 1);
+    }
+
+    // With an account synced, the Sync dialog's footer holds three buttons,
+    // and asking whether to remove the key puts two more in the form: in
+    // the longer languages too, at the window's smallest width, none of
+    // them is cut short.
+    void syncDialogFitsLongTranslations_data()
+    {
+        QTest::addColumn<QString>("language");
+        for (const char *language : {"da", "pt", "pt-BR", "ru"})
+            QTest::newRow(language) << language;
+    }
+
+    void syncDialogFitsLongTranslations()
+    {
+        QFETCH(QString, language);
+        // Widths mean nothing without a real font: the fallback draws
+        // every character as a wide box.
+        if (QFontInfo(QGuiApplication::font()).family().isEmpty())
+            QSKIP("no font to measure the text with");
+        QTemporaryDir dir;
+        FakeRelay relay;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        const LanguageGuard restore;
+        seedSyncAccount();
+        write(dir.path() + "/language", language.toUtf8());
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        const auto uninstall = qScopeGuard([&] { QCoreApplication::removeTranslator(&translator); });
+        FakeKeyStore keys;
+        Backend backend;
+        backend.setRelays({relay.url()});
+        backend.setKeyStore(&keys);
+        QTest::failOnWarning(QRegularExpression("Binding loop|qrc:/"));
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty(
+            "theme", QVariantMap{{"radius", 0}, {"background", "#000000"}, {"foreground", "#ffffff"}});
+        QQmlComponent component(&engine);
+        component.setData("import QtQuick\nimport QtQuick.Controls\n"
+                          "ApplicationWindow { width: 760; height: 460; visible: true\n"
+                          " property alias dialog: dialog\n SyncDialog { id: dialog } }\n",
+                          QUrl("qrc:/probe.qml"));
+        std::unique_ptr<QObject> window(component.create());
+        QVERIFY2(window, qPrintable(component.errorString()));
+        QObject *dialog = window->property("dialog").value<QObject *>();
+        QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QTRY_VERIFY(!backend.signingBusy());
+        auto *stop = window->findChild<QQuickItem *>("stopSyncButton");
+        QVERIFY(stop && stop->isVisible());
+        QQuickItem *popup = dialog->property("contentItem").value<QQuickItem *>()->parentItem();
+        QStringList cut = cutShort(popup);
+        QVERIFY2(cut.isEmpty(), qPrintable(cut.join(" | ")));
+
+        dialog->setProperty("confirmingStop", true);
+        auto *keep = window->findChild<QQuickItem *>("keepKeyButton");
+        QTRY_VERIFY(keep && keep->isVisible());
+        cut = cutShort(popup);
+        QVERIFY2(cut.isEmpty(), qPrintable(cut.join(" | ")));
     }
 
     // Keyword filters
@@ -23538,6 +23972,105 @@ private slots:
 
 private:
 
+    // The source files, desktop/src/*.cpp and *.qml, found by name, so a new
+    // file is scanned without being listed here.
+    static QFileInfoList translatedSourceFiles()
+    {
+        const QDir source(QFileInfo(QFINDTESTDATA("../src/backend.cpp")).absolutePath());
+        return source.entryInfoList({"*.cpp", "*.qml"}, QDir::Files, QDir::Name);
+    }
+
+    // The strings a source file translates: qsTr("…") in QML, and tr("…")
+    // or QCoreApplication::translate("Context", "…") in C++, with their
+    // escapes undone. `problems` gets a string split over literals, as
+    // tr("a" "b"), which the scan would see only the start of.
+    static QStringList translatedStrings(const QFileInfo &info, QStringList *problems)
+    {
+        static const QRegularExpression qml(
+            QStringLiteral("\\bqsTr\\(\\s*\"((?:[^\"\\\\]|\\\\.)*)\"(\\s*\\+?\\s*\")?"));
+        static const QRegularExpression cpp(
+            QStringLiteral("(?:\\btr|\\btranslate)\\(\\s*(?:\"[A-Za-z]+\",\\s*)?\"((?:[^\"\\\\]|\\\\.)*)\"(\\s*\")?"));
+        QFile file(info.filePath());
+        if (!file.open(QIODevice::ReadOnly)) {
+            *problems << info.fileName() + ": cannot read";
+            return {};
+        }
+        QStringList strings;
+        const QRegularExpression &pattern = info.suffix() == "qml" ? qml : cpp;
+        for (const auto &match : pattern.globalMatch(QString::fromUtf8(file.readAll()))) {
+            const QString escaped = match.captured(1);
+            if (match.hasCaptured(2))
+                *problems << info.fileName() + ": split string: " + escaped;
+            QString text;
+            for (qsizetype i = 0; i < escaped.size(); ++i) {
+                QChar character = escaped.at(i);
+                if (character == '\\' && i + 1 < escaped.size()) {
+                    character = escaped.at(++i);
+                    if (character == 'n')
+                        character = '\n';
+                }
+                text += character;
+            }
+            strings << text;
+        }
+        return strings;
+    }
+
+    // Every string the window and its C++ translate. cli.cpp is left out:
+    // the headless commands install no translator, so the CLI speaks English
+    // (its own messages, and the ones it shares with the window), and it
+    // must not translate anything of its own that would then never be.
+    static QStringList everyTranslatedString(QStringList *problems)
+    {
+        QStringList strings;
+        int files = 0;
+        for (const QFileInfo &info : translatedSourceFiles()) {
+            const QStringList found = translatedStrings(info, problems);
+            if (info.fileName() == "cli.cpp") {
+                if (!found.isEmpty())
+                    *problems << "cli.cpp stays English, but translates: " + found.join(" | ");
+                continue;
+            }
+            files += found.isEmpty() ? 0 : 1;
+            // %Ln formats the count in the language's locale; %n would not.
+            for (const QString &text : found)
+                if (text.contains("%n"))
+                    *problems << info.fileName() + ": %n rather than %Ln: " + text;
+            strings << found;
+        }
+        if (files < 20)
+            *problems << QString("only %1 files translate anything").arg(files);
+        strings.removeDuplicates();
+        return strings;
+    }
+
+    static bool counted(const QString &text) { return text.contains("%Ln"); }
+
+    // The text items under `root` that elide or drop lines of what they
+    // show, or run past their width, as "text (width < implicit width)".
+    static QStringList cutShort(QQuickItem *root)
+    {
+        QStringList cut;
+        QList<QQuickItem *> items{root};
+        while (!items.isEmpty()) {
+            QQuickItem *item = items.takeLast();
+            if (!item->isVisible() || item->opacity() == 0)
+                continue;
+            items << item->childItems();
+            if (!item->inherits("QQuickText"))
+                continue;
+            const bool overflows = item->property("wrapMode").toInt() == 0
+                                   && item->property("elide").toInt() == Qt::ElideNone
+                                   && item->width() + 0.5 < item->implicitWidth();
+            if (overflows || item->property("truncated").toBool())
+                cut << QString("%1 (%2 < %3)")
+                           .arg(item->property("text").toString())
+                           .arg(item->width())
+                           .arg(item->implicitWidth());
+        }
+        return cut;
+    }
+
     // A solid PNG of this size.
     static QByteArray png(int width, int height)
     {
@@ -23901,6 +24434,24 @@ private:
     private:
         QList<const char *> m_names;
         QList<std::optional<QByteArray>> m_values;
+    };
+
+    // A Translator sets the default locale and the window's direction from
+    // its language: restores both, so later tests run in neither, and keeps
+    // Omarchy's own locales out by unsetting OMARCHY_PATH meanwhile.
+    class LanguageGuard {
+    public:
+        LanguageGuard() { qunsetenv("OMARCHY_PATH"); }
+        ~LanguageGuard()
+        {
+            QLocale::setDefault(m_locale);
+            QGuiApplication::setLayoutDirection(m_direction);
+        }
+
+    private:
+        EnvironmentGuard m_environment{{"OMARCHY_PATH"}};
+        QLocale m_locale;
+        Qt::LayoutDirection m_direction = QGuiApplication::layoutDirection();
     };
 
     // A new window publishes the subscription list left marked, as `rss`,

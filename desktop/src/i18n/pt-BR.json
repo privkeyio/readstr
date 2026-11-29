@@ -19,10 +19,10 @@
   "Only web links (http and https) can be opened": "Só é possível abrir links da web (http e https)",
   "Cannot mark the view read: %1": "Não é possível marcar a visualização como lida: %1",
   "Enter a web address, like https://example.com/feed.xml, or an npub": "Digite um endereço da web, como https://example.com/feed.xml, ou um npub",
-  "Subscribed to %1 (%n articles)": {
-    "one": "Você assinou %1 (%n artigo)",
-    "many": "Você assinou %1 (%n de artigos)",
-    "other": "Você assinou %1 (%n artigos)"
+  "Subscribed to %1 (%Ln articles)": {
+    "one": "Você assinou %1 (%Ln artigo)",
+    "many": "Você assinou %1 (%Ln de artigos)",
+    "other": "Você assinou %1 (%Ln artigos)"
   },
   "Already subscribed to %1": "Você já assina %1",
   "Cannot unsubscribe: %1": "Não é possível cancelar a assinatura: %1",
@@ -30,15 +30,15 @@
   "No file chooser is available": "Nenhum seletor de arquivos disponível",
   "Only local files can be imported": "Só é possível importar arquivos locais",
   "Importing %1…": "Importando %1…",
-  "Imported %n feeds (%1 already subscribed, %2 not supported yet)": {
-    "one": "%n feed importado (%1 já assinados, %2 ainda sem suporte)",
-    "many": "%n de feeds importados (%1 já assinados, %2 ainda sem suporte)",
-    "other": "%n feeds importados (%1 já assinados, %2 ainda sem suporte)"
+  "Imported %Ln feeds (%L1 already subscribed, %L2 not supported yet)": {
+    "one": "%Ln feed importado (%L1 já assinados, %L2 ainda sem suporte)",
+    "many": "%Ln de feeds importados (%L1 já assinados, %L2 ainda sem suporte)",
+    "other": "%Ln feeds importados (%L1 já assinados, %L2 ainda sem suporte)"
   },
-  "Imported %n feeds (%1 already subscribed, %2 not supported yet; tags added: %3)": {
-    "one": "%n feed importado (%1 já assinados, %2 ainda sem suporte; tags adicionadas: %3)",
-    "many": "%n de feeds importados (%1 já assinados, %2 ainda sem suporte; tags adicionadas: %3)",
-    "other": "%n feeds importados (%1 já assinados, %2 ainda sem suporte; tags adicionadas: %3)"
+  "Imported %Ln feeds (%L1 already subscribed, %L2 not supported yet; tags added: %L3)": {
+    "one": "%Ln feed importado (%L1 já assinados, %L2 ainda sem suporte; tags adicionadas: %L3)",
+    "many": "%Ln de feeds importados (%L1 já assinados, %L2 ainda sem suporte; tags adicionadas: %L3)",
+    "other": "%Ln feeds importados (%L1 já assinados, %L2 ainda sem suporte; tags adicionadas: %L3)"
   },
   "Only local files can be written": "Só é possível gravar arquivos locais",
   "OPML files": "Arquivos OPML",
@@ -70,10 +70,10 @@
   "Stopped syncing with %1": "Parou de sincronizar com %1",
   "Syncing with Nostr…": "Sincronizando com o Nostr…",
   "Cannot sync with Nostr: %1": "Não foi possível sincronizar com o Nostr: %1",
-  "Synced with Nostr: %n feeds added, %1 articles marked read": {
-    "one": "Sincronizado com o Nostr: %n feed adicionado, %1 artigos marcados como lidos",
-    "many": "Sincronizado com o Nostr: %n de feeds adicionados, %1 artigos marcados como lidos",
-    "other": "Sincronizado com o Nostr: %n feeds adicionados, %1 artigos marcados como lidos"
+  "Synced with Nostr: %Ln feeds added, %L1 articles marked read": {
+    "one": "Sincronizado com o Nostr: %Ln feed adicionado, %L1 artigos marcados como lidos",
+    "many": "Sincronizado com o Nostr: %Ln de feeds adicionados, %L1 artigos marcados como lidos",
+    "other": "Sincronizado com o Nostr: %Ln feeds adicionados, %L1 artigos marcados como lidos"
   },
   "the npub changed during the pull": "a npub mudou durante a busca",
   "the subscription list does not fit the web app's format": "a lista de assinaturas não segue o formato do app web",
@@ -104,7 +104,6 @@
   "Add signing key": "Adicionar chave de assinatura",
   "Forget key": "Esquecer chave",
   "Waiting for the keyring…": "Aguardando o chaveiro…",
-  "Also remove this account's signing key from your keyring? Syncing stops either way.": "Remover também a chave de assinatura desta conta do seu chaveiro? A sincronização para de qualquer jeito.",
   "Keep key": "Manter chave",
   "Remove key": "Remover chave",
   "Stopped syncing with %1 and removed its signing key": "A sincronização com %1 parou e a chave de assinatura dela foi removida",
@@ -137,10 +136,10 @@
   "Cannot remember what is left to publish: %1": "Não foi possível guardar o que falta publicar: %1",
   "the last subscription list applied here has not been pulled again yet, so it is not replaced": "a última lista de assinaturas aplicada aqui ainda não foi baixada de novo, então não é substituída",
   "the subscription list is too large for the relays (over 60,000 bytes)": "a lista de assinaturas é grande demais para os relays (mais de 60.000 bytes)",
-  "%n feeds are left out of the subscription list, as their addresses are too long": {
-    "one": "%n feed fica fora da lista de assinaturas, porque o endereço é longo demais",
-    "many": "%n de feeds ficam fora da lista de assinaturas, porque os endereços são longos demais",
-    "other": "%n feeds ficam fora da lista de assinaturas, porque os endereços são longos demais"
+  "%Ln feeds are left out of the subscription list, as their addresses are too long": {
+    "one": "%Ln feed fica fora da lista de assinaturas, porque o endereço é longo demais",
+    "many": "%Ln de feeds ficam fora da lista de assinaturas, porque os endereços são longos demais",
+    "other": "%Ln feeds ficam fora da lista de assinaturas, porque os endereços são longos demais"
   },
   "Also remove this account's signing key and remote signer pairing from your keyring? Syncing stops either way.": "Remover também a chave de assinatura desta conta e o pareamento com o assinante remoto do seu chaveiro? A sincronização para de qualquer forma.",
   "Approve the request in your signer app": "Aprove a solicitação no seu app de assinatura",
@@ -207,10 +206,10 @@
   "marked an article unread": "artigo marcado como não lido",
   "unsubscribed from %1": "assinatura de %1 cancelada",
   "Unsubscribed from %1 (too large to undo)": "Assinatura de %1 cancelada (grande demais para desfazer)",
-  "Marked %n articles read (too large to undo)": {
-    "one": "%n artigo marcado como lido (demais para desfazer)",
-    "many": "%n de artigos marcados como lidos (demais para desfazer)",
-    "other": "%n artigos marcados como lidos (demais para desfazer)"
+  "Marked %Ln articles read (too large to undo)": {
+    "one": "%Ln artigo marcado como lido (demais para desfazer)",
+    "many": "%Ln de artigos marcados como lidos (demais para desfazer)",
+    "other": "%Ln artigos marcados como lidos (demais para desfazer)"
   },
   "Still undoing: %1": "Ainda desfazendo: %1",
   "Views": "Visualizações",
@@ -233,7 +232,7 @@
   "Save this source as a view…": "Salvar esta fonte como visualização…",
   "Delete…": "Excluir…",
   "The view is gone": "A visualização não existe mais",
-  "There can be at most %1 saved views": "Pode haver no máximo %1 visualizações salvas",
+  "There can be at most %L1 saved views": "Pode haver no máximo %L1 visualizações salvas",
   "edited the view %1": "visualização %1 editada",
   "Cannot save the view: %1": "Não é possível salvar a visualização: %1",
   "Saved the view %1": "Visualização %1 salva",
@@ -245,19 +244,19 @@
   "moved the view %1": "visualização %1 movida",
   "Cannot move the view: %1": "Não é possível mover a visualização: %1",
   "A view needs a name": "Uma visualização precisa de um nome",
-  "A view's name can be at most %1 characters": "O nome de uma visualização pode ter no máximo %1 caracteres",
-  "A view's icon can be at most %1 characters": "O ícone de uma visualização pode ter no máximo %1 caracteres",
+  "A view's name can be at most %L1 characters": "O nome de uma visualização pode ter no máximo %L1 caracteres",
+  "A view's icon can be at most %L1 characters": "O ícone de uma visualização pode ter no máximo %L1 caracteres",
   "A view lists all, unread, or read articles": "Uma visualização mostra todos os artigos, os não lidos ou os lidos",
   "A view sorts newest or oldest first": "Uma visualização mostra primeiro os mais recentes ou os mais antigos",
   "A view needs a source": "Uma visualização precisa de uma fonte",
   "This view's source is set in the web app": "A fonte desta visualização é definida no app web",
   "A view lists all articles, starred ones, or those of tags": "Uma visualização mostra todos os artigos, os com estrela ou os de tags",
-  "A view can have at most %1 tags": "Uma visualização pode ter no máximo %1 tags",
-  "A tag can be at most %1 characters": "Uma tag pode ter no máximo %1 caracteres",
+  "A view can have at most %L1 tags": "Uma visualização pode ter no máximo %L1 tags",
+  "A tag can be at most %L1 characters": "Uma tag pode ter no máximo %L1 caracteres",
   "Pick at least one tag": "Escolha pelo menos uma tag",
   "No feed can carry the tag %1": "Nenhum feed pode ter a tag %1",
-  "A view can have at most %1 keywords": "Uma visualização pode ter no máximo %1 palavras-chave",
-  "A view can have at most %1 mute words": "Uma visualização pode ter no máximo %1 palavras silenciadas",
+  "A view can have at most %L1 keywords": "Uma visualização pode ter no máximo %L1 palavras-chave",
+  "A view can have at most %L1 mute words": "Uma visualização pode ter no máximo %L1 palavras silenciadas",
   "A view with this id is there already": "Já existe uma visualização com este id",
   "The view changed; try again": "A visualização mudou; tente de novo",
   "the last saved views applied here have not been pulled again yet, so they are not replaced": "as últimas visualizações salvas aplicadas aqui ainda não foram baixadas de novo, então não são substituídas",
@@ -271,15 +270,15 @@
   "A tag needs a name": "Uma tag precisa de um nome",
   "The tag %1 cannot be kept: it holds control characters, direction marks, invisible characters, or several spaces in a row, or shows as nothing": "A tag %1 não pode ser salva: tem caracteres de controle, marcas de direção, caracteres invisíveis ou vários espaços seguidos, ou não mostra nada",
   "A tag in quotes needs its closing quote before the next comma, and each quote in it written twice": "Uma tag entre aspas precisa das aspas de fechamento antes da próxima vírgula, e cada aspa dentro dela escrita duas vezes",
-  "A feed can have at most %1 tags": "Um feed pode ter no máximo %1 tags",
+  "A feed can have at most %L1 tags": "Um feed pode ter no máximo %L1 tags",
   "the feeds or categories have changed since": "os feeds ou as categorias mudaram desde então",
   "No feed has the tag %1": "Nenhum feed tem a tag %1",
   "deleted the category %1": "categoria %1 excluída",
   "Cannot delete the category: %1": "Não é possível excluir a categoria: %1",
-  "Deleted the category %1 (%n feeds left without one)": {
-    "one": "Categoria %1 excluída (%n feed ficou sem categoria)",
-    "many": "Categoria %1 excluída (%n de feeds ficaram sem categoria)",
-    "other": "Categoria %1 excluída (%n feeds ficaram sem categoria)"
+  "Deleted the category %1 (%Ln feeds left without one)": {
+    "one": "Categoria %1 excluída (%Ln feed ficou sem categoria)",
+    "many": "Categoria %1 excluída (%Ln de feeds ficaram sem categoria)",
+    "other": "Categoria %1 excluída (%Ln feeds ficaram sem categoria)"
   },
   "changed the tags of %1": "tags de %1 alteradas",
   "Cannot change the tags: %1": "Não é possível alterar as tags: %1",
@@ -289,10 +288,10 @@
   "Renamed the tag %1 to %2": "Tag %1 renomeada para %2",
   "deleted the tag %1": "tag %1 excluída",
   "Cannot delete the tag: %1": "Não é possível excluir a tag: %1",
-  "Deleted the tag %1 from %n feeds": {
-    "one": "Tag %1 retirada de %n feed",
-    "many": "Tag %1 retirada de %n de feeds",
-    "other": "Tag %1 retirada de %n feeds"
+  "Deleted the tag %1 from %Ln feeds": {
+    "one": "Tag %1 retirada de %Ln feed",
+    "many": "Tag %1 retirada de %Ln de feeds",
+    "other": "Tag %1 retirada de %Ln feeds"
   },
   "Tags…": "Tags…",
   "%1 is a category already: its feeds and these will be one category.": "%1 já é uma categoria: os feeds dela e estes ficarão em uma só categoria.",
@@ -303,10 +302,10 @@
   "Edit the selected saved view, or rename the selected category or tag": "Editar a visualização salva selecionada, ou renomear a categoria ou tag selecionada",
   "Unsubscribe from the selected feed, or delete the selected view, category, or tag": "Cancelar a assinatura do feed selecionado, ou excluir a visualização, categoria ou tag selecionada",
   "Delete the category?": "Excluir a categoria?",
-  "%1 will be deleted, and its %n feeds left without a category.": {
-    "one": "%1 será excluída, e o seu %n feed ficará sem categoria.",
-    "many": "%1 será excluída, e os seus %n de feeds ficarão sem categoria.",
-    "other": "%1 será excluída, e os seus %n feeds ficarão sem categoria."
+  "%1 will be deleted, and its %Ln feeds left without a category.": {
+    "one": "%1 será excluída, e o seu %Ln feed ficará sem categoria.",
+    "many": "%1 será excluída, e os seus %Ln de feeds ficarão sem categoria.",
+    "other": "%1 será excluída, e os seus %Ln feeds ficarão sem categoria."
   },
   "Delete the tag?": "Excluir a tag?"
 }

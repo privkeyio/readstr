@@ -19,11 +19,11 @@
   "Add": "Добавить",
   "Unread": "Непрочитанные",
   "All articles": "Все статьи",
-  "%n articles": {
-    "one": "%n статья",
-    "few": "%n статьи",
-    "many": "%n статей",
-    "other": "%n статьи"
+  "%Ln articles": {
+    "one": "%Ln статья",
+    "few": "%Ln статьи",
+    "many": "%Ln статей",
+    "other": "%Ln статьи"
   },
   "All caught up": "Всё прочитано",
   "Press S to star an article": "Нажмите S, чтобы добавить статью в избранное",
@@ -60,60 +60,60 @@
   "Only web links (http and https) can be opened": "Открывать можно только веб-ссылки (http и https)",
   "Cannot open %1": "Не удаётся открыть %1",
   "Cannot mark the view read: %1": "Не удаётся отметить список как прочитанный: %1",
-  "Marked %n articles read": {
-    "one": "%n статья отмечена как прочитанная",
-    "few": "%n статьи отмечены как прочитанные",
-    "many": "%n статей отмечено как прочитанные",
-    "other": "%n статьи отмечены как прочитанные"
+  "Marked %Ln articles read": {
+    "one": "%Ln статья отмечена как прочитанная",
+    "few": "%Ln статьи отмечены как прочитанные",
+    "many": "%Ln статей отмечено как прочитанные",
+    "other": "%Ln статьи отмечены как прочитанные"
   },
   "Enter a web address, like https://example.com/feed.xml, or an npub": "Введите веб-адрес, например https://example.com/feed.xml, или npub",
-  "Subscribed to %1 (%n articles)": {
-    "one": "Вы подписались на %1 (%n статья)",
-    "few": "Вы подписались на %1 (%n статьи)",
-    "many": "Вы подписались на %1 (%n статей)",
-    "other": "Вы подписались на %1 (%n статьи)"
+  "Subscribed to %1 (%Ln articles)": {
+    "one": "Вы подписались на %1 (%Ln статья)",
+    "few": "Вы подписались на %1 (%Ln статьи)",
+    "many": "Вы подписались на %1 (%Ln статей)",
+    "other": "Вы подписались на %1 (%Ln статьи)"
   },
   "Already subscribed to %1": "Вы уже подписаны на %1",
   "Cannot unsubscribe: %1": "Не удаётся отписаться: %1",
   "Unsubscribed from %1": "Вы отписались от %1",
   "Cannot refresh: %1": "Не удаётся обновить: %1",
   "Cannot refresh %1": "Не удаётся обновить %1",
-  "%n feeds could not be refreshed, among them %1": {
-    "one": "Не удалось обновить %n ленту: %1",
-    "few": "Не удалось обновить %n ленты, в том числе %1",
-    "many": "Не удалось обновить %n лент, в том числе %1",
-    "other": "Не удалось обновить %n ленты, в том числе %1"
+  "%Ln feeds could not be refreshed, among them %1": {
+    "one": "Не удалось обновить %Ln ленту: %1",
+    "few": "Не удалось обновить %Ln ленты, в том числе %1",
+    "many": "Не удалось обновить %Ln лент, в том числе %1",
+    "other": "Не удалось обновить %Ln ленты, в том числе %1"
   },
-  "%n new articles": {
-    "one": "%n новая статья",
-    "few": "%n новые статьи",
-    "many": "%n новых статей",
-    "other": "%n новой статьи"
+  "%Ln new articles": {
+    "one": "%Ln новая статья",
+    "few": "%Ln новые статьи",
+    "many": "%Ln новых статей",
+    "other": "%Ln новой статьи"
   },
   "No new articles": "Новых статей нет",
   "No file chooser is available": "Диалог выбора файлов недоступен",
   "Only local files can be imported": "Импортировать можно только локальные файлы",
   "Importing %1…": "Импорт %1…",
   "Cannot import: %1": "Не удаётся импортировать: %1",
-  "Imported %n feeds (%1 already subscribed, %2 not supported yet)": {
-    "one": "Импортирована %n лента (уже в подписках: %1, пока не поддерживаются: %2)",
-    "few": "Импортировано %n ленты (уже в подписках: %1, пока не поддерживаются: %2)",
-    "many": "Импортировано %n лент (уже в подписках: %1, пока не поддерживаются: %2)",
-    "other": "Импортировано %n ленты (уже в подписках: %1, пока не поддерживаются: %2)"
+  "Imported %Ln feeds (%L1 already subscribed, %L2 not supported yet)": {
+    "one": "Импортирована %Ln лента (уже в подписках: %L1, пока не поддерживаются: %L2)",
+    "few": "Импортировано %Ln ленты (уже в подписках: %L1, пока не поддерживаются: %L2)",
+    "many": "Импортировано %Ln лент (уже в подписках: %L1, пока не поддерживаются: %L2)",
+    "other": "Импортировано %Ln ленты (уже в подписках: %L1, пока не поддерживаются: %L2)"
   },
-  "Imported %n feeds (%1 already subscribed, %2 not supported yet; tags added: %3)": {
-    "one": "Импортирована %n лента (уже в подписках: %1, пока не поддерживаются: %2; добавлено тегов: %3)",
-    "few": "Импортировано %n ленты (уже в подписках: %1, пока не поддерживаются: %2; добавлено тегов: %3)",
-    "many": "Импортировано %n лент (уже в подписках: %1, пока не поддерживаются: %2; добавлено тегов: %3)",
-    "other": "Импортировано %n ленты (уже в подписках: %1, пока не поддерживаются: %2; добавлено тегов: %3)"
+  "Imported %Ln feeds (%L1 already subscribed, %L2 not supported yet; tags added: %L3)": {
+    "one": "Импортирована %Ln лента (уже в подписках: %L1, пока не поддерживаются: %L2; добавлено тегов: %L3)",
+    "few": "Импортировано %Ln ленты (уже в подписках: %L1, пока не поддерживаются: %L2; добавлено тегов: %L3)",
+    "many": "Импортировано %Ln лент (уже в подписках: %L1, пока не поддерживаются: %L2; добавлено тегов: %L3)",
+    "other": "Импортировано %Ln ленты (уже в подписках: %L1, пока не поддерживаются: %L2; добавлено тегов: %L3)"
   },
   "Only local files can be written": "Записывать можно только локальные файлы",
   "Cannot export: %1": "Не удаётся экспортировать: %1",
-  "Exported %n feeds to %1": {
-    "one": "%n лента экспортирована в %1",
-    "few": "%n ленты экспортированы в %1",
-    "many": "%n лент экспортировано в %1",
-    "other": "%n ленты экспортированы в %1"
+  "Exported %Ln feeds to %1": {
+    "one": "%Ln лента экспортирована в %1",
+    "few": "%Ln ленты экспортированы в %1",
+    "many": "%Ln лент экспортировано в %1",
+    "other": "%Ln ленты экспортированы в %1"
   },
   "[image]": "[изображение]",
   "[image: %1]": "[изображение: %1]",
@@ -142,7 +142,7 @@
   "Copied %1 to the clipboard": "%1 скопирован в буфер обмена",
   "Sync with Nostr…": "Синхронизация с Nostr…",
   "Sync with Nostr": "Синхронизация с Nostr",
-  "After every refresh, Readstr reads the subscriptions, read articles, and saved views the Readstr web app publishes for this npub. With the account's signing key, Readstr publishes its own subscriptions in return, and its read articles if you allow it, so a change here shows in the web app. What is published is public.": "После каждого обновления Readstr читает подписки, прочитанные статьи и сохранённые представления, которые веб-приложение Readstr публикует для этого npub. С ключом подписи аккаунта Readstr в ответ публикует свои подписки, а также прочитанные статьи, если вы разрешите, чтобы изменения здесь появлялись в веб-приложении. Всё опубликованное общедоступно.",
+  "After every refresh, Readstr reads the subscriptions, read articles, and saved views the Readstr web app publishes for this npub. With the account's signing key, Readstr publishes its own subscriptions in return, and its read articles if you allow it, so a change here shows in the web app. What is published is public.": "После каждого обновления Readstr читает подписки, прочитанные статьи и сохранённые подборки, которые веб-приложение Readstr публикует для этого npub. С ключом подписи аккаунта Readstr в ответ публикует свои подписки, а также прочитанные статьи, если вы разрешите, чтобы изменения здесь появлялись в веб-приложении. Всё опубликованное общедоступно.",
   "npub or nprofile": "npub или nprofile",
   "Last synced %1": "Последняя синхронизация: %1",
   "That is not an npub or nprofile": "Это не npub и не nprofile",
@@ -153,16 +153,16 @@
   "Stopped syncing with %1": "Синхронизация с %1 остановлена",
   "Syncing with Nostr…": "Синхронизация с Nostr…",
   "Cannot sync with Nostr: %1": "Не удаётся синхронизироваться с Nostr: %1",
-  "Synced with Nostr: %n feeds added, %1 articles marked read": {
-    "one": "Синхронизировано с Nostr: добавлена %n лента, статей отмечено прочитанными: %1",
-    "few": "Синхронизировано с Nostr: добавлено %n ленты, статей отмечено прочитанными: %1",
-    "many": "Синхронизировано с Nostr: добавлено %n лент, статей отмечено прочитанными: %1",
-    "other": "Синхронизировано с Nostr: добавлено %n ленты, статей отмечено прочитанными: %1"
+  "Synced with Nostr: %Ln feeds added, %L1 articles marked read": {
+    "one": "Синхронизировано с Nostr: добавлена %Ln лента, статей отмечено прочитанными: %L1",
+    "few": "Синхронизировано с Nostr: добавлено %Ln ленты, статей отмечено прочитанными: %L1",
+    "many": "Синхронизировано с Nostr: добавлено %Ln лент, статей отмечено прочитанными: %L1",
+    "other": "Синхронизировано с Nostr: добавлено %Ln ленты, статей отмечено прочитанными: %L1"
   },
   "the npub changed during the pull": "npub изменился во время загрузки",
   "the subscription list does not fit the web app's format": "список подписок не соответствует формату веб-приложения",
   "the read status does not fit the web app's format": "статус прочтения не соответствует формату веб-приложения",
-  "the saved views do not fit the web app's format": "сохранённые представления не соответствуют формату веб-приложения",
+  "the saved views do not fit the web app's format": "сохранённые подборки не соответствуют формату веб-приложения",
   "the relays sent more than fits, so some sync events may be missing": "релеи прислали больше, чем помещается, поэтому некоторые события синхронизации могут отсутствовать",
   "No Secret Service is running, so the signing key cannot be kept. Start a keyring and try again.": "Secret Service не запущен, поэтому ключ подписи нельзя сохранить. Запустите связку ключей и повторите попытку.",
   "The keyring prompt was dismissed.": "Запрос связки ключей был отклонён.",
@@ -188,7 +188,6 @@
   "Add signing key": "Добавить ключ подписи",
   "Forget key": "Забыть ключ",
   "Waiting for the keyring…": "Ожидание связки ключей…",
-  "Also remove this account's signing key from your keyring? Syncing stops either way.": "Удалить также ключ подписи этого аккаунта из связки ключей? Синхронизация остановится в любом случае.",
   "Keep key": "Оставить ключ",
   "Remove key": "Удалить ключ",
   "Stopped syncing with %1 and removed its signing key": "Синхронизация с %1 остановлена, ключ подписи удалён",
@@ -197,7 +196,7 @@
   "The keyring went away before its prompt was answered.": "Связка ключей пропала до того, как на её запрос ответили.",
   "The keyring gave the same prompt to two requests.": "Связка ключей выдала один и тот же запрос двум операциям.",
   "The keyring's prompt was not answered in time.": "На запрос связки ключей не ответили вовремя.",
-  "No item in the keyring holds this account's key.": "Ни один элемент связки ключей не содержит ключ этой учётной записи.",
+  "No item in the keyring holds this account's key.": "Ни один элемент связки ключей не содержит ключ этого аккаунта.",
   "The signing key was forgotten before the event was signed": "Ключ подписи был забыт до того, как событие было подписано",
   "Also publish my read articles (public)": "Публиковать и мои прочитанные статьи (общедоступно)",
   "Publishing…": "Публикация…",
@@ -207,12 +206,12 @@
   "the pull before it failed: %1": "загрузка перед ней не удалась: %1",
   "the relays hold a subscription list this app cannot read, so it is not replaced": "на релеях лежит список подписок, который это приложение не может прочитать, поэтому он не заменяется",
   "the relays hold a read status this app cannot read, so it is not replaced": "на релеях лежит статус прочтения, который это приложение не может прочитать, поэтому он не заменяется",
-  "the relays hold saved views this app cannot read, so they are not replaced": "на релеях лежат сохранённые представления, которые это приложение не может прочитать, поэтому они не заменяются",
+  "the relays hold saved views this app cannot read, so they are not replaced": "на релеях лежат сохранённые подборки, которые это приложение не может прочитать, поэтому они не заменяются",
   "not every relay answered, so the read status is not replaced": "ответили не все релеи, поэтому статус прочтения не заменяется",
   "cannot sign: %1": "не удаётся подписать: %1",
   "no relay took the subscription list: %1": "ни один релей не принял список подписок: %1",
   "no relay took the read status: %1": "ни один релей не принял статус прочтения: %1",
-  "no relay took the saved views: %1": "ни один релей не принял сохранённые представления: %1",
+  "no relay took the saved views: %1": "ни один релей не принял сохранённые подборки: %1",
   "published, but cannot record it: %1": "опубликовано, но не удаётся это записать: %1",
   "Cannot publish to Nostr: %1": "Не удаётся опубликовать в Nostr: %1",
   "the npub changed before publishing": "npub изменился перед публикацией",
@@ -221,11 +220,11 @@
   "Cannot remember what is left to publish: %1": "Не удаётся запомнить, что осталось опубликовать: %1",
   "the last subscription list applied here has not been pulled again yet, so it is not replaced": "последний применённый здесь список подписок ещё не получен заново, поэтому он не заменяется",
   "the subscription list is too large for the relays (over 60,000 bytes)": "список подписок слишком велик для релеев (больше 60 000 байт)",
-  "%n feeds are left out of the subscription list, as their addresses are too long": {
-    "one": "%n лента не включена в список подписок, так как её адрес слишком длинный",
-    "few": "%n ленты не включены в список подписок, так как их адреса слишком длинные",
-    "many": "%n лент не включены в список подписок, так как их адреса слишком длинные",
-    "other": "%n ленты не включены в список подписок, так как их адреса слишком длинные"
+  "%Ln feeds are left out of the subscription list, as their addresses are too long": {
+    "one": "%Ln лента не включена в список подписок, так как её адрес слишком длинный",
+    "few": "%Ln ленты не включены в список подписок, так как их адреса слишком длинные",
+    "many": "%Ln лент не включены в список подписок, так как их адреса слишком длинные",
+    "other": "%Ln ленты не включены в список подписок, так как их адреса слишком длинные"
   },
   "Also remove this account's signing key and remote signer pairing from your keyring? Syncing stops either way.": "Удалить также ключ подписи этого аккаунта и привязку удалённого подписанта из связки ключей? Синхронизация остановится в любом случае.",
   "Approve the request in your signer app": "Подтвердите запрос в приложении-подписанте",
@@ -246,11 +245,11 @@
   "Connected to the remote signer": "Удалённый подписант подключён",
   "Readstr remote signer pairing (%1)": "Привязка удалённого подписанта Readstr (%1)",
   "Sync with an npub before connecting a remote signer": "Сначала включите синхронизацию с npub, затем подключайте удалённого подписанта",
-  "That is not a bunker:// link with a relay Readstr can use": "Это не ссылка bunker:// с ретранслятором, который Readstr может использовать",
-  "There is no sync relay to reach a signer app through": "Нет ретранслятора синхронизации, через который можно связаться с приложением-подписантом",
+  "That is not a bunker:// link with a relay Readstr can use": "Это не ссылка bunker:// с релеем, который Readstr может использовать",
+  "There is no sync relay to reach a signer app through": "Нет релея синхронизации, через который можно связаться с приложением-подписантом",
   "The remote signer pairing in the keyring cannot be used": "Привязку удалённого подписанта из связки ключей нельзя использовать",
   "The remote signer was disconnected before the event was signed": "Удалённый подписант был отключён до подписи события",
-  "Cannot reach the relays of the remote signer": "Не удаётся связаться с ретрансляторами удалённого подписанта",
+  "Cannot reach the relays of the remote signer": "Не удаётся связаться с релеями удалённого подписанта",
   "No signer app answered the link in time": "Ни одно приложение-подписант не ответило на ссылку вовремя",
   "The remote signer is not paired yet": "Удалённый подписант ещё не привязан",
   "The signer did not answer in time": "Подписант не ответил вовремя",
@@ -259,7 +258,7 @@
   "The signer refused to connect: %1": "Подписант отказался подключаться: %1",
   "The signer refused to sign: %1": "Подписант отказался подписывать: %1",
   "Already waiting for a signer app to answer the link": "Уже ожидается ответ приложения-подписанта на ссылку",
-  "The relays of the remote signer refused the request: %1": "Ретрансляторы удалённого подписанта отклонили запрос: %1",
+  "The relays of the remote signer refused the request: %1": "Релеи удалённого подписанта отклонили запрос: %1",
   "The signer did not show that it holds the account's key: %1": "Подписант не подтвердил, что у него есть ключ аккаунта: %1",
   "The signer's answer is not a public key": "Ответ подписанта — не открытый ключ",
   "The signer's answer is not a signed event": "Ответ подписанта — не подписанное событие",
@@ -313,7 +312,7 @@
   "Some filter rules cannot be used and are left out: %1": "Некоторые правила фильтров нельзя использовать, и они пропущены: %1",
   "Pick how the pattern is matched": "Выберите, как сопоставлять шаблон",
   "Enter a word, a phrase, or a pattern": "Введите слово, фразу или шаблон",
-  "A pattern can be at most %1 characters long": "Шаблон может быть не длиннее %1 символов",
+  "A pattern can be at most %L1 characters long": "Шаблон может быть не длиннее %L1 символов",
   "This is not a valid regular expression: %1": "Это неправильное регулярное выражение: %1",
   "Regular expressions here cannot use lookarounds or backreferences": "Регулярные выражения здесь не могут использовать опережающие и ретроспективные проверки или обратные ссылки",
   "Cannot save the filter rules: %1": "Не удаётся сохранить правила фильтров: %1",
@@ -335,22 +334,22 @@
   "marked an article unread": "отметка статьи как непрочитанной",
   "starred an article": "добавление статьи в избранное",
   "unstarred an article": "удаление статьи из избранного",
-  "marked %n articles read": {
-    "one": "отметка %n статьи как прочитанной",
-    "few": "отметка %n статей как прочитанных",
-    "many": "отметка %n статей как прочитанных",
-    "other": "отметка %n статьи как прочитанной"
+  "marked %Ln articles read": {
+    "one": "отметка %Ln статьи как прочитанной",
+    "few": "отметка %Ln статей как прочитанных",
+    "many": "отметка %Ln статей как прочитанных",
+    "other": "отметка %Ln статьи как прочитанной"
   },
   "unsubscribed from %1": "отписка от %1",
   "added a filter rule": "добавление правила фильтра",
   "changed a filter rule": "изменение правила фильтра",
   "removed a filter rule": "удаление правила фильтра",
   "Unsubscribed from %1 (too large to undo)": "Вы отписались от %1 (слишком много данных, чтобы отменить)",
-  "Marked %n articles read (too large to undo)": {
-    "one": "%n статья отмечена как прочитанная (слишком много, чтобы отменить)",
-    "few": "%n статьи отмечены как прочитанные (слишком много, чтобы отменить)",
-    "many": "%n статей отмечено как прочитанные (слишком много, чтобы отменить)",
-    "other": "%n статьи отмечены как прочитанные (слишком много, чтобы отменить)"
+  "Marked %Ln articles read (too large to undo)": {
+    "one": "%Ln статья отмечена как прочитанная (слишком много, чтобы отменить)",
+    "few": "%Ln статьи отмечены как прочитанные (слишком много, чтобы отменить)",
+    "many": "%Ln статей отмечено как прочитанные (слишком много, чтобы отменить)",
+    "other": "%Ln статьи отмечены как прочитанные (слишком много, чтобы отменить)"
   },
   "Still undoing: %1": "Ещё отменяется: %1",
   "Views": "Подборки",
@@ -390,7 +389,7 @@
   "Edit…": "Изменить…",
   "Delete…": "Удалить…",
   "The view is gone": "Подборки больше нет",
-  "There can be at most %1 saved views": "Сохранённых подборок может быть не больше %1",
+  "There can be at most %L1 saved views": "Сохранённых подборок может быть не больше %L1",
   "edited the view %1": "изменение подборки %1",
   "Cannot save the view: %1": "Не удаётся сохранить подборку: %1",
   "Saved the view %1": "Подборка %1 сохранена",
@@ -402,25 +401,25 @@
   "moved the view %1": "перемещение подборки %1",
   "Cannot move the view: %1": "Не удаётся переместить подборку: %1",
   "A view needs a name": "У подборки должно быть название",
-  "A view's name can be at most %1 characters": "Название подборки может содержать не больше %1 символов",
-  "A view's icon can be at most %1 characters": "Значок подборки может содержать не больше %1 символов",
+  "A view's name can be at most %L1 characters": "Название подборки может содержать не больше %L1 символов",
+  "A view's icon can be at most %L1 characters": "Значок подборки может содержать не больше %L1 символов",
   "A view lists all, unread, or read articles": "Подборка показывает все, непрочитанные или прочитанные статьи",
   "A view sorts newest or oldest first": "Подборка показывает сначала новые или сначала старые статьи",
   "A view needs a source": "У подборки должен быть источник",
   "This view's source is set in the web app": "Источник этой подборки задаётся в веб-приложении",
   "A view lists all articles, starred ones, or those of tags": "Подборка показывает все статьи, избранные или статьи с тегами",
-  "A view can have at most %1 tags": "В подборке может быть не больше %1 тегов",
-  "A tag can be at most %1 characters": "Тег может содержать не больше %1 символов",
+  "A view can have at most %L1 tags": "В подборке может быть не больше %L1 тегов",
+  "A tag can be at most %L1 characters": "Тег может содержать не больше %L1 символов",
   "Pick at least one tag": "Выберите хотя бы один тег",
   "No feed can carry the tag %1": "Ни у одной ленты не может быть тега %1",
-  "A view can have at most %1 keywords": "В подборке может быть не больше %1 ключевых слов",
-  "A keyword can be at most %1 characters": "Ключевое слово может содержать не больше %1 символов",
-  "A view can have at most %1 mute words": "В подборке может быть не больше %1 стоп-слов",
-  "A mute word can be at most %1 characters": "Стоп-слово может содержать не больше %1 символов",
+  "A view can have at most %L1 keywords": "В подборке может быть не больше %L1 ключевых слов",
+  "A keyword can be at most %L1 characters": "Ключевое слово может содержать не больше %L1 символов",
+  "A view can have at most %L1 mute words": "В подборке может быть не больше %L1 стоп-слов",
+  "A mute word can be at most %L1 characters": "Стоп-слово может содержать не больше %L1 символов",
   "A view with this id is there already": "Подборка с таким id уже есть",
   "The view changed; try again": "Подборка изменилась; попробуйте ещё раз",
-  "the last saved views applied here have not been pulled again yet, so they are not replaced": "последние применённые здесь сохранённые представления ещё не получены заново, поэтому они не заменяются",
-  "not every relay answered, so the saved views are not replaced": "ответили не все релеи, поэтому сохранённые представления не заменяются",
+  "the last saved views applied here have not been pulled again yet, so they are not replaced": "последние применённые здесь сохранённые подборки ещё не получены заново, поэтому они не заменяются",
+  "not every relay answered, so the saved views are not replaced": "ответили не все релеи, поэтому сохранённые подборки не заменяются",
   "Set on the web": "Задано в веб-приложении",
   "the view has changed since": "подборка с тех пор изменилась",
   "the sync account changed": "аккаунт синхронизации сменился",
@@ -428,13 +427,13 @@
   "Keep them": "Оставить",
   "Remove them": "Удалить их",
   "A category needs a name": "У категории должно быть название",
-  "A category name can be at most %1 characters": "Название категории может быть не длиннее %1 символов",
+  "A category name can be at most %L1 characters": "Название категории может быть не длиннее %L1 символов",
   "A category name cannot hold control characters, direction marks, or several spaces in a row": "Название категории не может содержать управляющие символы, метки направления текста или несколько пробелов подряд",
   "A tag needs a name": "У тега должно быть название",
   "The tag %1 cannot be kept: it holds control characters, direction marks, invisible characters, or several spaces in a row, or shows as nothing": "Тег %1 нельзя сохранить: в нём есть управляющие символы, метки направления, невидимые символы или несколько пробелов подряд, или он выглядит пустым",
   "A tag in quotes needs its closing quote before the next comma, and each quote in it written twice": "У тега в кавычках должна быть закрывающая кавычка до следующей запятой, а каждая кавычка внутри него записывается дважды",
   "the library is not open": "библиотека не открыта",
-  "A feed can have at most %1 tags": "У ленты может быть не больше %1 тегов",
+  "A feed can have at most %L1 tags": "У ленты может быть не больше %L1 тегов",
   "the feeds or categories have changed since": "ленты или категории с тех пор изменились",
   "There is no category %1": "Категории %1 нет",
   "No feed has the tag %1": "Ни у одной ленты нет тега %1",
@@ -445,11 +444,11 @@
   "Renamed the category %1 to %2": "Категория %1 переименована в %2",
   "deleted the category %1": "удаление категории %1",
   "Cannot delete the category: %1": "Не удаётся удалить категорию: %1",
-  "Deleted the category %1 (%n feeds left without one)": {
-    "one": "Категория %1 удалена (%n лента осталась без категории)",
-    "few": "Категория %1 удалена (%n ленты остались без категории)",
-    "many": "Категория %1 удалена (%n лент остались без категории)",
-    "other": "Категория %1 удалена (%n ленты остались без категории)"
+  "Deleted the category %1 (%Ln feeds left without one)": {
+    "one": "Категория %1 удалена (%Ln лента осталась без категории)",
+    "few": "Категория %1 удалена (%Ln ленты остались без категории)",
+    "many": "Категория %1 удалена (%Ln лент остались без категории)",
+    "other": "Категория %1 удалена (%Ln ленты остались без категории)"
   },
   "took %1 out of its category": "удаление %1 из категории",
   "moved %1 to %2": "перемещение %1 в %2",
@@ -464,11 +463,11 @@
   "Renamed the tag %1 to %2": "Тег %1 переименован в %2",
   "deleted the tag %1": "удаление тега %1",
   "Cannot delete the tag: %1": "Не удаётся удалить тег: %1",
-  "Deleted the tag %1 from %n feeds": {
-    "one": "Тег %1 удалён у %n ленты",
-    "few": "Тег %1 удалён у %n лент",
-    "many": "Тег %1 удалён у %n лент",
-    "other": "Тег %1 удалён у %n ленты"
+  "Deleted the tag %1 from %Ln feeds": {
+    "one": "Тег %1 удалён у %Ln ленты",
+    "few": "Тег %1 удалён у %Ln лент",
+    "many": "Тег %1 удалён у %Ln лент",
+    "other": "Тег %1 удалён у %Ln ленты"
   },
   "Move to category…": "Переместить в категорию…",
   "Tags…": "Теги…",
@@ -484,27 +483,27 @@
   "Rename the tag %1": "Переименовать тег %1",
   "Tags of %1": "Теги ленты %1",
   "Tags, separated by commas": "Теги через запятую",
-  "Renamed on the %n feeds that carry it.": {
-    "one": "Тег будет переименован у %n ленты, где он есть.",
-    "few": "Тег будет переименован у %n лент, где он есть.",
-    "many": "Тег будет переименован у %n лент, где он есть.",
-    "other": "Тег будет переименован у %n ленты, где он есть."
+  "Renamed on the %Ln feeds that carry it.": {
+    "one": "Тег будет переименован у %Ln ленты, где он есть.",
+    "few": "Тег будет переименован у %Ln лент, где он есть.",
+    "many": "Тег будет переименован у %Ln лент, где он есть.",
+    "other": "Тег будет переименован у %Ln ленты, где он есть."
   },
   "Tags that look the same are kept once.": "Одинаковые на вид теги сохраняются один раз.",
   "Edit the selected saved view, or rename the selected category or tag": "Изменить выбранную подборку или переименовать выбранную категорию или тег",
   "Unsubscribe from the selected feed, or delete the selected view, category, or tag": "Отписаться от выбранной ленты или удалить выбранную подборку, категорию или тег",
   "Delete the category?": "Удалить категорию?",
-  "%1 will be deleted, and its %n feeds left without a category.": {
-    "one": "Категория %1 будет удалена, а её %n лента останется без категории.",
-    "few": "Категория %1 будет удалена, а её %n ленты останутся без категории.",
-    "many": "Категория %1 будет удалена, а её %n лент останутся без категории.",
-    "other": "Категория %1 будет удалена, а её %n ленты останутся без категории."
+  "%1 will be deleted, and its %Ln feeds left without a category.": {
+    "one": "Категория %1 будет удалена, а её %Ln лента останется без категории.",
+    "few": "Категория %1 будет удалена, а её %Ln ленты останутся без категории.",
+    "many": "Категория %1 будет удалена, а её %Ln лент останутся без категории.",
+    "other": "Категория %1 будет удалена, а её %Ln ленты останутся без категории."
   },
   "Delete the tag?": "Удалить тег?",
-  "#%1 will be taken off the %n feeds that carry it.": {
-    "one": "Тег #%1 будет удалён у %n ленты, где он есть.",
-    "few": "Тег #%1 будет удалён у %n лент, где он есть.",
-    "many": "Тег #%1 будет удалён у %n лент, где он есть.",
-    "other": "Тег #%1 будет удалён у %n ленты, где он есть."
+  "#%1 will be taken off the %Ln feeds that carry it.": {
+    "one": "Тег #%1 будет удалён у %Ln ленты, где он есть.",
+    "few": "Тег #%1 будет удалён у %Ln лент, где он есть.",
+    "many": "Тег #%1 будет удалён у %Ln лент, где он есть.",
+    "other": "Тег #%1 будет удалён у %Ln ленты, где он есть."
   }
 }

@@ -453,7 +453,7 @@ Dialog {
             objectName: "filterProblem"
             Layout.fillWidth: true
             visible: text !== ""
-            text: dialog.full ? qsTr("There can be at most %1 rules").arg(backend.maxFilterRules) : dialog.problem
+            text: dialog.full ? qsTr("There can be at most %1 rules").arg(backend.maxFilterRules.toLocaleString(Qt.locale(), 'f', 0)) : dialog.problem
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             maximumLineCount: 3

@@ -221,6 +221,7 @@ Rectangle {
                 text: "<style>a { color: " + theme.accent + "; } pre, code { font-family: monospace; }"
                       + " th, td { padding: 4px 16px 4px 0; } th { text-align: left; }</style>"
                       + backend.articleHtml
+                onTextChanged: backend.orientParagraphs(textDocument)
                 onLinkActivated: (link) => backend.openLink(link)
 
                 HoverHandler {

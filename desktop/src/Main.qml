@@ -13,6 +13,12 @@ ApplicationWindow {
     title: "Readstr"
     color: theme.background
 
+    // Right-to-left languages mirror the window; the Translator sets the
+    // application's layout direction. Set on the window, the mirroring
+    // reaches the overlay too, so the menus and dialogs mirror as well.
+    LayoutMirroring.enabled: Qt.application.layoutDirection === Qt.RightToLeft
+    LayoutMirroring.childrenInherit: true
+
     // Light Omarchy themes need Material's light palette for hint text, ripples and popups.
     Material.theme: Qt.color(theme.background).hslLightness > 0.5 ? Material.Light : Material.Dark
     Material.accent: theme.accent
@@ -144,12 +150,8 @@ ApplicationWindow {
     Shortcut { sequence: "Alt+Up"; context: Qt.ApplicationShortcut; enabled: win.keysFree && !win.editingText && backend.selectedViewId !== ""; onActivated: backend.moveView(backend.selectedViewId, -1) }
     Shortcut { sequence: "Alt+Down"; context: Qt.ApplicationShortcut; enabled: win.keysFree && !win.editingText && backend.selectedViewId !== ""; onActivated: backend.moveView(backend.selectedViewId, 1) }
 
-    // Right-to-left languages mirror the window; the Translator sets the
-    // application's layout direction.
     Item {
         anchors.fill: parent
-        LayoutMirroring.enabled: Qt.application.layoutDirection === Qt.RightToLeft
-        LayoutMirroring.childrenInherit: true
 
         ColumnLayout {
             anchors.fill: parent
@@ -162,6 +164,7 @@ ApplicationWindow {
 
                 SourcePane {
                     id: sourcePane
+                    objectName: "sourcePane"
                     Layout.preferredWidth: Math.max(200, Math.min(280, win.width * 0.2))
                     Layout.fillHeight: true
                     active: win.activePane === "sources"
@@ -188,6 +191,7 @@ ApplicationWindow {
 
                 ArticleList {
                     id: articleList
+                    objectName: "articleList"
                     Layout.preferredWidth: Math.max(260, Math.min(420, win.width * 0.3))
                     Layout.fillHeight: true
                     active: win.activePane === "articles"
@@ -198,6 +202,7 @@ ApplicationWindow {
 
                 ReaderPane {
                     id: reader
+                    objectName: "readerPane"
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     onAddRequested: addDialog.open()
@@ -219,6 +224,7 @@ ApplicationWindow {
                     spacing: 12
 
                     Label {
+                        objectName: "statusLabel"
                         Layout.fillWidth: true
                         text: backend.status
                         textFormat: Text.PlainText
@@ -229,6 +235,7 @@ ApplicationWindow {
                     }
 
                     Label {
+                        objectName: "refreshCount"
                         visible: backend.refreshing
                         textFormat: Text.PlainText
                         text: {
@@ -260,9 +267,9 @@ ApplicationWindow {
         }
     }
 
-    AddFeedDialog { id: addDialog }
-    UnsubscribeDialog { id: unsubscribeDialog }
-    SyncDialog { id: syncDialog }
+    AddFeedDialog { id: addDialog; objectName: "addFeedDialog" }
+    UnsubscribeDialog { id: unsubscribeDialog; objectName: "unsubscribeDialog" }
+    SyncDialog { id: syncDialog; objectName: "syncDialog" }
     SettingsDialog { id: settingsDialog }
     FiltersDialog { id: filtersDialog }
     ViewDialog { id: viewDialog }
@@ -286,7 +293,7 @@ ApplicationWindow {
             open()
         }
         title: qsTr("Delete the category?")
-        message: qsTr("%1 will be deleted, and its %n feeds left without a category.", "", feeds).arg(categoryTitle)
+        message: qsTr("%1 will be deleted, and its %Ln feeds left without a category.", "", feeds).arg(categoryTitle)
         confirmText: qsTr("Delete")
         confirmObjectName: "deleteCategoryConfirm"
         onConfirmed: backend.deleteCategory(category)
@@ -306,7 +313,7 @@ ApplicationWindow {
             open()
         }
         title: qsTr("Delete the tag?")
-        message: qsTr("#%1 will be taken off the %n feeds that carry it.", "", feeds).arg(tag)
+        message: qsTr("#%1 will be taken off the %Ln feeds that carry it.", "", feeds).arg(tag)
         confirmText: qsTr("Delete")
         confirmObjectName: "deleteTagConfirm"
         onConfirmed: backend.deleteTag(tag)

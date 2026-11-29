@@ -33,6 +33,7 @@
 #include "thumbnails.h"
 
 class FilePicker;
+class QQuickTextDocument;
 class LibraryWorker;
 
 // The facade QML talks to as `backend`: the sources and articles models, the
@@ -317,6 +318,10 @@ public:
     // Fetches and shows the open article's images, this once, with Load
     // remote images off.
     Q_INVOKABLE void loadArticleImages();
+    // Lays out each paragraph of a shown article in the direction of its
+    // own first strong character, as dir="auto" would on the web; the text
+    // item otherwise gives every paragraph the direction of the first.
+    Q_INVOKABLE void orientParagraphs(QQuickTextDocument *document) const;
     Q_INVOKABLE void markViewRead();
     Q_INVOKABLE void addFeed(const QString &address);
     Q_INVOKABLE void clearAddError();

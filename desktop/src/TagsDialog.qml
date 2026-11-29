@@ -153,7 +153,7 @@ Dialog {
 
         Label {
             Layout.fillWidth: true
-            text: dialog.mode === "rename" ? qsTr("Renamed on the %n feeds that carry it.", "", dialog.feeds)
+            text: dialog.mode === "rename" ? qsTr("Renamed on the %Ln feeds that carry it.", "", dialog.feeds)
                                            : qsTr("Tags that look the same are kept once.")
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
