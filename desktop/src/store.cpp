@@ -266,6 +266,14 @@ const QList<QStringList> migrations = {
         "ALTER TABLE feeds ADD COLUMN category_edit INTEGER",
         "ALTER TABLE categories ADD COLUMN style_edit INTEGER",
     },
+    {
+        // How many times another account took the tags and styles over
+        // (setSyncAccount()), so that an undo kept from before can tell an
+        // owner that signed in again after another one from one that never
+        // stopped owning them: the other's sign-in wiped and took them, so
+        // what the undo kept is no longer what the library holds.
+        "ALTER TABLE subscriptions_owner ADD COLUMN generation INTEGER NOT NULL DEFAULT 0",
+    },
 };
 
 // Whether any feed or category is marked as changed here and not published
@@ -853,6 +861,17 @@ qint64 Store::categoryId(const QString &name) {
     return query.value(0).toLongLong();
 }
 
+std::optional<SubscriptionsOwner> Store::subscriptionsOwner() {
+    QSqlQuery query(m_db);
+    if (!query.exec(QStringLiteral("SELECT pubkey, generation FROM subscriptions_owner WHERE id = 1")))
+        return fail(query.lastError().text()), std::nullopt;
+    if (query.next())
+        return SubscriptionsOwner{query.value(0).toString(), query.value(1).toLongLong()};
+    if (query.lastError().isValid())
+        return fail(query.lastError().text()), std::nullopt;
+    return SubscriptionsOwner{};
+}
+
 qint64 Store::addFeed(const QString &url, const QString &title, const QString &category, bool *created) {
     if (created)
         *created = false;
@@ -944,11 +963,11 @@ bool Store::removeFeed(qint64 id, FeedSnapshot *snapshot, qsizetype maxBytes, in
         query.finish();
         // Read under the same write as the tags and the style, so they are
         // known to be that owner's, signed out too.
-        if (!query.exec(QStringLiteral("SELECT pubkey FROM subscriptions_owner WHERE id = 1")))
-            return fail(query.lastError().text());
-        if (query.next())
-            taken.account = query.value(0).toString();
-        query.finish();
+        const std::optional<SubscriptionsOwner> owner = subscriptionsOwner();
+        if (!owner)
+            return false;
+        taken.account = owner->pubkey;
+        taken.generation = owner->generation;
         QSqlQuery items(m_db);
         items.setForwardOnly(true);
         items.prepare(QStringLiteral("SELECT * FROM items WHERE feed_id = ? ORDER BY id"));
@@ -1022,10 +1041,12 @@ bool Store::restoreFeed(const FeedSnapshot &snapshot, bool *lasting) {
         // metadata when the feed went. Under another, a publish would carry
         // them on into its list (Sync::subscriptionsContent()), as
         // setSyncAccount() clears them to prevent.
-        if (!query.exec(QStringLiteral("SELECT pubkey FROM subscriptions_owner WHERE id = 1")))
-            return fail(query.lastError().text());
-        const bool sameAccount = (query.next() ? query.value(0).toString() : QString()) == snapshot.account;
-        query.finish();
+        // The same owner after another one took them over in between has
+        // had them wiped and pulled again, its unpublished marks dropped.
+        const std::optional<SubscriptionsOwner> owner = subscriptionsOwner();
+        if (!owner)
+            return false;
+        const bool sameAccount = owner->pubkey == snapshot.account && owner->generation == snapshot.generation;
         QVariantList feed = snapshot.feed;
         feed[categoryColumn] = category ? QVariant(category) : QVariant(QMetaType::fromType<qint64>());
         feed[createdColumn] = QDateTime::currentSecsSinceEpoch();
@@ -2235,10 +2256,10 @@ bool Store::setSyncAccount(const QString &npub, const QString &pubkey, const QSt
         // kept from before the owner was recorded, only the rows marked as
         // changed here are surely this library's own, and become this
         // account's; the rest may be an earlier account's, so they go.
-        if (!query.exec(QStringLiteral("SELECT pubkey FROM subscriptions_owner WHERE id = 1")))
-            return fail(query.lastError().text());
-        const QString owner = query.next() ? query.value(0).toString() : QString();
-        query.finish();
+        const std::optional<SubscriptionsOwner> known = subscriptionsOwner();
+        if (!known)
+            return false;
+        const QString owner = known->pubkey;
         QList<const char *> wipe;
         if (owner.isEmpty())
             wipe = {"UPDATE feeds SET tags = NULL WHERE tags IS NOT NULL AND tags_edit IS NULL",
@@ -2252,9 +2273,15 @@ bool Store::setSyncAccount(const QString &npub, const QString &pubkey, const QSt
         for (const char *statement : std::as_const(wipe))
             if (!query.exec(QString::fromLatin1(statement)))
                 return fail(query.lastError().text());
-        query.prepare(QStringLiteral("INSERT INTO subscriptions_owner (id, pubkey) VALUES (1, ?)"
-                                     " ON CONFLICT(id) DO UPDATE SET pubkey = excluded.pubkey"));
+        // Any other owner taking over starts a new generation, the first
+        // account after none too, as a change made with no owner already
+        // never goes back once one owns the library; the same one signing
+        // in again, or signing out, keeps it.
+        query.prepare(QStringLiteral("INSERT INTO subscriptions_owner (id, pubkey, generation) VALUES (1, ?, ?)"
+                                     " ON CONFLICT(id) DO UPDATE SET pubkey = excluded.pubkey,"
+                                     " generation = excluded.generation"));
         query.addBindValue(pubkey);
+        query.addBindValue(known->generation + (owner != pubkey ? 1 : 0));
         if (!query.exec())
             return fail(query.lastError().text());
         query.prepare(QStringLiteral("INSERT INTO sync_account (id, npub, pubkey, relay_hints) VALUES (1, ?, ?, ?)"
@@ -2667,6 +2694,11 @@ bool Store::reorganize(const std::function<bool(Organization &target, OrganizeCh
         if (expectedPubkey && account.pubkey != *expectedPubkey)
             return fail(Sync::accountChanged());
         done.account = account.pubkey;
+        const std::optional<SubscriptionsOwner> owner = subscriptionsOwner();
+        if (!owner)
+            return false;
+        done.owner = owner->pubkey;
+        done.generation = owner->generation;
         Organization target;
         if (!plan(target, done))
             return false;
@@ -2932,7 +2964,19 @@ bool Store::restoreOrganization(const OrganizeChange &change, bool undo, bool *l
         const SyncAccount account = syncAccount();
         if (!m_error.isEmpty())
             return false;
-        if (account.pubkey != change.account) {
+        // Signed out, the account is empty either side, so the owner says
+        // whose tags and styles these are: another account that signed in
+        // since wiped and took them (setSyncAccount()), and would publish
+        // the last one's put back here. Owners match only exactly, empty
+        // too: a change made before any account owned the library is not
+        // put back after one does, nor one made under an owner onto a
+        // library with none. Nor is one put back once another owner has
+        // been in between, though the first owns the library again.
+        const std::optional<SubscriptionsOwner> owner = subscriptionsOwner();
+        if (!owner)
+            return false;
+        if (account.pubkey != change.account || owner->pubkey != change.owner
+            || owner->generation != change.generation) {
             refused = true;
             return fail(Sync::accountChanged());
         }

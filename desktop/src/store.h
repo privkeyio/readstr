@@ -107,12 +107,24 @@ struct FeedSnapshot {
     QString categoryColor;
     QString categoryIcon;
     QString account;
+    // The owner's generation then (SubscriptionsOwner::generation): under a
+    // later one, the same owner's tags and marks are no longer these.
+    qint64 generation = 0;
     QStringList feedColumns;
     QVariantList feed;
     QStringList itemColumns;
     QList<QVariantList> items;
     // About how much memory it takes: its text and a little for each value.
     qsizetype bytes = 0;
+};
+
+// Whose the tags and category styles are (subscriptions_owner): `pubkey`,
+// empty for no account, and how many times another account took them over
+// (Store::setSyncAccount()), which the same owner signing in again or
+// signing out leaves as it is.
+struct SubscriptionsOwner {
+    QString pubkey;
+    qint64 generation = 0;
 };
 
 // A category's color and icon, empty for none.
@@ -271,8 +283,17 @@ struct Organization {
 
 // What one change to the categories or tags did, under the sync account
 // `account` (empty for none), as Store::restoreOrganization() takes it.
+// `owner` is the pubkey of the owner of the tags and styles then
+// (subscriptions_owner), which stays the last account's when syncing stops,
+// and is empty for a library no account owns (never signed in, or migrated
+// from before the owner was kept, after syncing had stopped).
 struct OrganizeChange {
     QString account;
+    QString owner;
+    // The generation of the owner then (SubscriptionsOwner::generation): a
+    // change goes back only within it, so not after another account owned
+    // the library in between, though `owner` owns it again.
+    qint64 generation = 0;
     Organization before, after;
     // How many feeds it changed, and whether a renamed category joined one
     // of the new name.
@@ -533,11 +554,11 @@ public:
     // transaction marked to publish as the change was, the rows it changes
     // back marked as a change of their own, skipping the feeds
     // that are gone. Fails, setting `lasting` as no later try changes that,
-    // when the sync account is not the one the change was made under, as
-    // the tags and the styles are that account's, or when the feeds and
-    // categories it touched are no longer as it left them (or found them,
-    // to do it again), so it never puts back what a pull or another process
-    // changed since.
+    // when the sync account or the owner is not the one the change was made
+    // under, as the tags and the styles are that account's, or when the
+    // feeds and categories it touched are no longer as it left them (or
+    // found them, to do it again), so it never puts back what a pull or
+    // another process changed since.
     bool restoreOrganization(const OrganizeChange &change, bool undo, bool *lasting = nullptr);
 
     // Marks the saved views, edited here, to publish for the sync account
@@ -635,6 +656,10 @@ private:
     // the account `pubkey` only, failing when it is not the one set.
     bool updateSyncAccount(const QString &pubkey, const QString &assignments, const QVariantList &values);
     qint64 categoryId(const QString &name);
+    // The owner of the tags and category styles (subscriptions_owner), its
+    // pubkey empty when there is none, or null, with why in lastError(),
+    // when it cannot be read, a failed step too.
+    std::optional<SubscriptionsOwner> subscriptionsOwner();
     // The names of the categories some feed is in, which the sources show,
     // in no order.
     QStringList categoriesWithFeeds();
