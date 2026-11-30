@@ -5,9 +5,10 @@ keyboard first, following the Omarchy theme and language live, and installed
 as an Arch package so it shows up in the app launcher. It is built with C++
 and Qt Quick, following the Omarchy app conventions. See
 [`docs/OMARCHY_APP_PLAN.md`](../docs/OMARCHY_APP_PLAN.md) for the plan.
-Text stays readable in any theme: when a theme's foreground or accent sits
-too close to its background, the window lightens or darkens it just enough
-to reach WCAG AA contrast (4.5:1).
+When a theme's text or accent colour sits too close to its background, the
+window lightens or darkens it just enough to reach WCAG AA contrast (4.5:1).
+Dimmed secondary text, such as feed names, dates, and hints, is not adjusted
+and can still fall below that in some themes.
 
 It reads RSS, Atom, and JSON Feed, and Nostr long-form articles (NIP-23)
 and videos (NIP-71) by the authors you follow. The window has three panes

@@ -25,12 +25,6 @@ ApplicationWindow {
     Material.background: theme.background
     Material.foreground: theme.foreground
     Material.roundedScale: theme.radius
-    // Material draws every tooltip dark, but its text takes the foreground
-    // set above, dark on dark in a light theme. Setting Material.foreground
-    // on a tooltip does not last, as it inherits the window's again when
-    // shown, so the text of the tooltip the controls share is made light
-    // for good instead.
-    Component.onCompleted: ToolTip.toolTip.contentItem.color = "white"
 
     property bool helpVisible: false
     // The list Up and Down move in: "sources" or "articles".
@@ -158,6 +152,13 @@ ApplicationWindow {
 
     Item {
         anchors.fill: parent
+        // Material draws every tooltip dark, but its text takes the window's
+        // Material.foreground, dark on dark in a light theme. Setting
+        // Material.foreground on a tooltip does not last, as it inherits the
+        // window's again when shown, so the text of the tooltip the controls
+        // share is made light for good instead. ToolTip attaches only to an
+        // Item, so this sits here rather than on the window.
+        Component.onCompleted: ToolTip.toolTip.contentItem.color = "white"
 
         ColumnLayout {
             anchors.fill: parent
