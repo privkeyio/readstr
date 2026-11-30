@@ -155,19 +155,33 @@ It runs on any Linux desktop with Qt 6, not just Omarchy. Elsewhere it falls bac
 
 | Key | Action |
 |---|---|
-| `J` / `K` or `↓` / `↑` | Next / previous article |
-| `N` | Next unread |
-| `Space` / `Shift+Space` | Scroll forward / back |
-| `M` / `S` | Toggle read / star |
-| `O` | Open original in browser |
-| `V` | Play video in mpv |
-| `1`–`5` | Feeds / Tags / Categories / Favorites / Views |
-| `Ctrl+R` / `Ctrl+F` | Refresh / search |
-| `Ctrl+N` | Add feed |
-| `Ctrl+Shift+A` / `Ctrl+Z` | Mark view read / undo |
-| `Ctrl+Shift+S` | Sync now |
-| `Q` | Quit |
-| `?` | Show all shortcuts |
+| `J`, `K` | Next or previous article |
+| `N` | Next unread article |
+| `Up`, `Down` | Move in the selected list |
+| `Tab` | Switch between sources and articles |
+| `Space`, `Shift+Space` | Scroll the article |
+| `M` | Mark read or unread |
+| `S` | Star or unstar |
+| `O` | Open the original in the browser |
+| `P` | Play the video in mpv |
+| `I` | Load images for this article |
+| `Ctrl+R` | Refresh all feeds |
+| `Ctrl+N` | Add a feed |
+| `Ctrl+Shift+A` | Mark everything in the view read |
+| `V`, `Shift+V` | Next or previous saved view |
+| `Ctrl+Shift+N` | Create a saved view |
+| `F2` | Edit the selected saved view, or rename the selected category or tag |
+| `Alt+Up`, `Alt+Down` | Move the selected saved view up or down |
+| `Ctrl+Z` | Undo the last change |
+| `Ctrl+Shift+Z` | Redo what was undone |
+| `Ctrl+O` | Import OPML |
+| `Ctrl+Shift+E` | Export OPML |
+| `Ctrl+C` | Copy the selected text |
+| `Delete` | Unsubscribe from the selected feed, or delete the selected view, category, or tag |
+| `?` | Show or hide the shortcuts |
+| `Ctrl+F` | Search the articles |
+| `Esc` | Close the shortcuts, or clear the search |
+| `Q`, `Ctrl+Q` | Quit |
 
 ### Command line
 

@@ -11,8 +11,11 @@
 #include <QQmlApplicationEngine>
 #include <QQmlComponent>
 #include <QQmlContext>
+#include <QQmlProperty>
 #include <QQmlEngine>
+#include <QProcess>
 #include <QQuickItem>
+#include <QQuickStyle>
 #include <QQuickTextDocument>
 #include <QQuickWindow>
 #include <QTextBlock>
@@ -452,7 +455,9 @@ struct LoadedWindow {
     std::unique_ptr<QQmlApplicationEngine> engine;
     QQuickWindow *window = nullptr;
 
-    explicit LoadedWindow(const QString &languageFile) {
+    // With a `theme`, the window follows it, as it follows Omarchy's;
+    // without, it has fixed dark colours.
+    explicit LoadedWindow(const QString &languageFile, QObject *theme = nullptr) {
         translator = std::make_unique<Translator>(languageFile);
         QCoreApplication::installTranslator(translator.get());
         backend = std::make_unique<Backend>(&picker);
@@ -462,9 +467,12 @@ struct LoadedWindow {
         engine->setNetworkAccessManagerFactory(&network);
         QObject::connect(translator.get(), &Translator::changed, engine.get(), &QQmlEngine::retranslate);
         engine->rootContext()->setContextProperty("translator", translator.get());
-        engine->rootContext()->setContextProperty(
-            "theme", QVariantMap{{"radius", 0}, {"background", "#000000"}, {"foreground", "#ffffff"},
-                                 {"accent", "#FFD60A"}, {"accentForeground", "black"}});
+        if (theme)
+            engine->rootContext()->setContextProperty("theme", theme);
+        else
+            engine->rootContext()->setContextProperty(
+                "theme", QVariantMap{{"radius", 0}, {"background", "#000000"}, {"foreground", "#ffffff"},
+                                     {"accent", "#FFD60A"}, {"accentForeground", "black"}});
         engine->rootContext()->setContextProperty("backend", backend.get());
         engine->load(QUrl("qrc:/Main.qml"));
         if (!engine->rootObjects().isEmpty())
@@ -601,14 +609,14 @@ private slots:
         QTemporaryDir dir;
         QDir(dir.path()).mkpath("theme");
         write(dir.path() + "/theme/colors.toml",
-              "selection_background = \"#abcdef\"\nbackground = \"#000000\"\nforeground = \"#c0c0c0\"\n"
+              "selection_background = \"#abcdef\"\nbackground = \"#ffffff\"\nforeground = \"#303030\"\n"
               "accent = \"#112233\"\n");
 
         Theme theme(dir.path());
         QCOMPARE(theme.accent(), QString("#112233"));
         QCOMPARE(theme.accentForeground(), QString("white"));
-        QCOMPARE(theme.background(), QString("#000000"));
-        QCOMPARE(theme.foreground(), QString("#c0c0c0"));
+        QCOMPARE(theme.background(), QString("#ffffff"));
+        QCOMPARE(theme.foreground(), QString("#303030"));
     }
 
     // Omarchy switches themes by pointing current/theme at another directory.
@@ -618,18 +626,68 @@ private slots:
         QDir(dir.path()).mkpath("themes/one");
         QDir(dir.path()).mkpath("themes/two");
         QDir(dir.path()).mkpath("current");
-        write(dir.path() + "/themes/one/colors.toml", "accent = \"#112233\"\n");
+        write(dir.path() + "/themes/one/colors.toml", "accent = \"#88aaff\"\n");
         write(dir.path() + "/themes/two/colors.toml", "accent = \"#445566\"\nbackground = \"#fafafa\"\n");
         QVERIFY(QFile::link(dir.path() + "/themes/one", dir.path() + "/current/theme"));
 
         Theme theme(dir.path() + "/current");
-        QCOMPARE(theme.accent(), QString("#112233"));
+        QCOMPARE(theme.accent(), QString("#88aaff"));
 
         QVERIFY(QFile::link(dir.path() + "/themes/two", dir.path() + "/current/theme.new"));
         QVERIFY(std::rename(QFile::encodeName(dir.path() + "/current/theme.new").constData(),
                             QFile::encodeName(dir.path() + "/current/theme").constData()) == 0);
         QTRY_COMPARE(theme.accent(), QString("#445566"));
         QCOMPARE(theme.background(), QString("#fafafa"));
+    }
+
+    // Text and links are drawn in a theme's foreground and accent, so each
+    // keeps WCAG AA contrast on its background: a theme that has it is left
+    // as it is, and one whose colours sit too close to the background has
+    // them moved just far enough to read, the accent keeping its hue.
+    void themeKeepsTextReadable_data()
+    {
+        QTest::addColumn<QByteArray>("colors");
+        QTest::addColumn<bool>("foregroundKept");
+        QTest::addColumn<bool>("accentKept");
+        QTest::newRow("dark") << QByteArray("background = \"#1a1b26\"\nforeground = \"#c0caf5\"\naccent = \"#7aa2f7\"\n")
+                              << true << true;
+        QTest::newRow("light") << QByteArray("background = \"#ffffff\"\nforeground = \"#222222\"\naccent = \"#1e66f5\"\n")
+                               << true << true;
+        QTest::newRow("light, pale accent")
+            << QByteArray("background = \"#fdf6e3\"\nforeground = \"#586e75\"\naccent = \"#b58900\"\n") << true << false;
+        QTest::newRow("low contrast")
+            << QByteArray("background = \"#2e3440\"\nforeground = \"#4c566a\"\naccent = \"#3b4252\"\n") << false << false;
+        QTest::newRow("mid grey") << QByteArray("background = \"#777777\"\nforeground = \"#808080\"\naccent = \"#7a7a90\"\n")
+                                  << false << false;
+    }
+
+    void themeKeepsTextReadable()
+    {
+        QFETCH(QByteArray, colors);
+        QFETCH(bool, foregroundKept);
+        QFETCH(bool, accentKept);
+        QTemporaryDir dir;
+        QDir(dir.path()).mkpath("theme");
+        write(dir.path() + "/theme/colors.toml", colors);
+
+        Theme theme(dir.path());
+        const QColor background(theme.background());
+        QCOMPARE(theme.background(), Theme::readColor(colors, "background", {}));
+        for (const auto &[key, color, kept] : {std::tuple("foreground", theme.foreground(), foregroundKept),
+                                               std::tuple("accent", theme.accent(), accentKept)}) {
+            const QString themed = Theme::readColor(colors, key, {});
+            const double ratio = Theme::contrast(QColor(color), background);
+            QVERIFY2(ratio >= 4.5, qPrintable(QString("%1 %2: %3").arg(key, color).arg(ratio)));
+            if (kept) {
+                QCOMPARE(color, themed);
+                continue;
+            }
+            QVERIFY2(color != themed, key);
+            // Moved no further than it takes.
+            QVERIFY2(ratio < 4.8, qPrintable(QString("%1 %2: %3").arg(key, color).arg(ratio)));
+            if (QColor(themed).hsvSaturation() > 40)
+                QVERIFY2(std::abs(QColor(color).hsvHue() - QColor(themed).hsvHue()) <= 12, qPrintable(color));
+        }
     }
 
     // A FIFO would block the open and an endless or huge file would fill
@@ -4452,6 +4510,184 @@ private slots:
                 unbound << key;
         unbound.sort();
         QVERIFY2(unbound.isEmpty(), qPrintable(unbound.join(" | ")));
+    }
+
+    // Switching the Omarchy theme while the window is open recolours it
+    // there and then, the article's rich text too, whose links the reader's
+    // style sheet draws in the accent. In a light, a dark, and a
+    // low-contrast theme, body text and links read on the background, a
+    // tooltip's text reads on Material's dark tooltip, and no switch leaves
+    // a QML warning or a binding loop.
+    void themeSwitchRecoloursTheOpenWindow()
+    {
+        // The tooltip draws as in the app only in Material, and the style is
+        // fixed before the first engine loads the controls, so outside it
+        // this test runs again in a process of its own that starts in it.
+        if (QQuickStyle::name() != "Material") {
+            // A process asked for Material that still lacks it would start
+            // another, and that one another, so it fails instead.
+            if (qgetenv("QT_QUICK_CONTROLS_STYLE") == "Material")
+                QFAIL("the Material style did not load");
+            QProcess child;
+            QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+            environment.insert("QT_QUICK_CONTROLS_STYLE", "Material");
+            child.setProcessEnvironment(environment);
+            child.setProcessChannelMode(QProcess::MergedChannels);
+            child.start(QCoreApplication::applicationFilePath(), {QTest::currentTestFunction()});
+            const bool finished = child.waitForFinished(120000);
+            if (!finished) {
+                child.kill();
+                child.waitForFinished();
+            }
+            const QByteArray output = child.readAll();
+            QVERIFY2(finished, output.constData());
+            QVERIFY2(child.exitStatus() == QProcess::NormalExit && child.exitCode() == 0, output.constData());
+            return;
+        }
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        {
+            Store store;
+            QVERIFY(store.open());
+            const qint64 feed = store.addFeed("https://first.example.com/feed", "First");
+            ParsedItem item;
+            item.guid = "rich";
+            item.title = "Rich";
+            item.url = "https://first.example.com/rich";
+            item.content = "<p>Body with <a href=\"https://first.example.com/link\">a link</a>.</p>"
+                           "<blockquote><p>Quoted</p></blockquote><pre><code>code()</code></pre>"
+                           "<table><tr><th>Name</th></tr><tr><td>cell</td></tr></table>";
+            store.saveItems(feed, {item});
+        }
+        const QList<std::pair<QString, QByteArray>> themes{
+            {"light", "background = \"#fdf6e3\"\nforeground = \"#586e75\"\naccent = \"#b58900\"\n"},
+            {"low contrast", "background = \"#2e3440\"\nforeground = \"#4c566a\"\naccent = \"#3b4252\"\n"},
+            {"dark", "background = \"#1a1b26\"\nforeground = \"#c0caf5\"\naccent = \"#7aa2f7\"\n"},
+        };
+        for (const auto &[name, colors] : themes) {
+            QVERIFY(QDir(dir.path()).mkpath("themes/" + name));
+            write(dir.path() + "/themes/" + name + "/colors.toml", colors);
+        }
+        QVERIFY(QDir(dir.path()).mkpath("current"));
+        QVERIFY(QFile::link(dir.path() + "/themes/dark", dir.path() + "/current/theme"));
+        Theme theme(dir.path() + "/current");
+        write(dir.path() + "/language", "en");
+        QTest::failOnWarning(QRegularExpression("Binding loop|qrc:/"));
+        LoadedWindow loaded(dir.path() + "/language", &theme);
+        QVERIFY(loaded.window);
+        QVERIFY(QTest::qWaitForWindowExposed(loaded.window));
+        loaded.backend->selectArticle(0);
+        QTRY_COMPARE(loaded.backend->articleTitle(), QString("Rich"));
+        QQuickItem *body = loaded.window->findChild<QQuickItem *>("articleBody");
+        QVERIFY(body);
+        QTextDocument *document = body->property("textDocument").value<QQuickTextDocument *>()->textDocument();
+        QTRY_VERIFY(document->toPlainText().contains("a link"));
+        QQuickItem *title = nullptr, *original = nullptr;
+        for (QQuickItem *item : loaded.window->findChildren<QQuickItem *>()) {
+            if (!item->inherits("QQuickText"))
+                continue;
+            if (item->property("text").toString() == "Rich")
+                title = item;
+            else if (item->property("text").toString() == "https://first.example.com/rich")
+                original = item;
+        }
+        QVERIFY(title && original);
+        auto *tip = QQmlProperty(original, "ToolTip.toolTip", qmlContext(original)).read().value<QObject *>();
+        QVERIFY(tip);
+        // The colour each kind of text in the article is drawn in.
+        const auto articleColors = [&] {
+            QHash<QString, QColor> found;
+            const QColor base = body->property("color").value<QColor>();
+            for (QTextBlock block = document->begin(); block.isValid(); block = block.next())
+                for (auto it = block.begin(); !it.atEnd(); ++it) {
+                    const QTextCharFormat format = it.fragment().charFormat();
+                    found.insert(format.isAnchor() ? "link" : it.fragment().text(),
+                                 format.hasProperty(QTextFormat::ForegroundBrush) ? format.foreground().color() : base);
+                }
+            return found;
+        };
+
+        for (const auto &[name, colors] : themes) {
+            QVERIFY(QFile::link(dir.path() + "/themes/" + name, dir.path() + "/current/theme.new"));
+            QVERIFY(std::rename(QFile::encodeName(dir.path() + "/current/theme.new").constData(),
+                                QFile::encodeName(dir.path() + "/current/theme").constData()) == 0);
+            QTRY_COMPARE(theme.background(), Theme::readColor(colors, "background", {}));
+            const QColor background(theme.background()), foreground(theme.foreground()), accent(theme.accent());
+            QTRY_COMPARE(loaded.window->color(), background);
+            QTRY_COMPARE(title->property("color").value<QColor>(), foreground);
+            QTRY_COMPARE(articleColors().value("link"), accent);
+            const QHash<QString, QColor> article = articleColors();
+            for (auto it = article.cbegin(); it != article.cend(); ++it) {
+                if (it.key() != "link")
+                    QCOMPARE(it.value(), foreground);
+                const double ratio = Theme::contrast(it.value(), background);
+                QVERIFY2(ratio >= 4.5, qPrintable(QString("%1, %2: %3").arg(name, it.key()).arg(ratio)));
+            }
+            QVERIFY(article.contains("Quoted") && article.contains("code()") && article.contains("cell"));
+
+            // The text as the shown tooltip draws it, on its own background
+            // as that shows over the window.
+            QTest::mouseMove(loaded.window, original->mapToScene(QPointF(10, original->height() / 2)).toPoint());
+            QTRY_VERIFY(tip->property("opened").toBool());
+            const QColor tipText = tip->property("contentItem").value<QQuickItem *>()->property("color").value<QColor>();
+            auto *tipBackground = tip->property("background").value<QQuickItem *>();
+            QVERIFY(tipBackground);
+            const QColor drawn = tipBackground->property("color").value<QColor>();
+            const double alpha = drawn.alphaF() * tipBackground->opacity();
+            const QColor tipColor = QColor::fromRgbF(alpha * drawn.redF() + (1 - alpha) * background.redF(),
+                                                     alpha * drawn.greenF() + (1 - alpha) * background.greenF(),
+                                                     alpha * drawn.blueF() + (1 - alpha) * background.blueF());
+            const double tipRatio = Theme::contrast(tipText, tipColor);
+            QVERIFY2(tipRatio >= 4.5, qPrintable(QString("%1, tooltip: %2 on %3: %4")
+                                                     .arg(name, tipText.name(), tipColor.name()).arg(tipRatio)));
+            QTest::mouseMove(loaded.window, QPoint(loaded.window->width() - 2, loaded.window->height() - 2));
+            QTRY_VERIFY(!tip->property("visible").toBool());
+        }
+    }
+
+    // The README's shortcut tables list the keys the ? overlay lists, in
+    // its order, each with the overlay's words for what it does, which the
+    // desktop README may follow with more detail.
+    void readmesListTheOverlaysShortcuts()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        write(dir.path() + "/language", "en");
+        LoadedWindow loaded(dir.path() + "/language");
+        QVERIFY(loaded.window);
+        QStringList keys, actions;
+        for (const QVariant &shortcut : loaded.window->property("shortcuts").toList()) {
+            keys << "`" + shortcut.toMap().value("keys").toString().split(", ").join("`, `") + "`";
+            actions << shortcut.toMap().value("action").toString();
+        }
+        QVERIFY(keys.size() > 20);
+
+        // From the sources, as the build directory has its own ../../README.md.
+        const QDir desktop(QFileInfo(QFINDTESTDATA("../src/backend.cpp")).absolutePath() + "/..");
+        for (const auto &[file, heading] : {std::pair(QString("README.md"), QString("## Shortcuts")),
+                                            std::pair(QString("../README.md"), QString("### Keyboard"))}) {
+            QFile readme(desktop.filePath(file));
+            QVERIFY2(readme.open(QIODevice::ReadOnly), qPrintable(file));
+            const QStringList lines = QString::fromUtf8(readme.readAll()).split('\n');
+            qsizetype line = lines.indexOf(heading);
+            QVERIFY2(line >= 0, qPrintable(file + ": " + heading));
+            while (++line < lines.size() && !lines[line].startsWith("|---"))
+                ;
+            static const QRegularExpression row(R"(^\|\s*(.+?)\s*\|\s*(.+?)\s*\|$)");
+            QStringList listedKeys;
+            while (++line < lines.size() && lines[line].startsWith('|')) {
+                const auto match = row.match(lines[line]);
+                QVERIFY2(match.hasMatch(), qPrintable(lines[line]));
+                const qsizetype index = listedKeys.size();
+                listedKeys << match.captured(1);
+                const QString action = match.captured(2), expected = actions.value(index);
+                QVERIFY2(action == expected || action.startsWith(expected + " (") || action.startsWith(expected + ": "),
+                         qPrintable(QString("%1: %2 is \"%3\", not \"%4\"").arg(file, match.captured(1), action, expected)));
+            }
+            QCOMPARE(listedKeys, keys);
+        }
     }
 
     // The menus are as wide as their widest item, so no label is elided in

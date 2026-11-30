@@ -28,7 +28,9 @@ Rectangle {
             textFormat: Text.PlainText
             font: tip.font
             wrapMode: Text.Wrap
-            color: tip.Material.foreground
+            // Light on Material's dark tooltip, whatever the theme's
+            // foreground, which the tooltip's own Material.foreground follows.
+            color: "white"
         }
     }
 

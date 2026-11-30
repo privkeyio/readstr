@@ -5,6 +5,10 @@ keyboard first, following the Omarchy theme and language live, and installed
 as an Arch package so it shows up in the app launcher. It is built with C++
 and Qt Quick, following the Omarchy app conventions. See
 [`docs/OMARCHY_APP_PLAN.md`](../docs/OMARCHY_APP_PLAN.md) for the plan.
+When a theme's text or accent colour sits too close to its background, the
+window lightens or darkens it just enough to reach WCAG AA contrast (4.5:1).
+Dimmed secondary text, such as feed names, dates, and hints, is not adjusted
+and can still fall below that in some themes.
 
 It reads RSS, Atom, and JSON Feed, and Nostr long-form articles (NIP-23)
 and videos (NIP-71) by the authors you follow. The window has three panes
@@ -800,9 +804,10 @@ field.
 | `Ctrl+Shift+Z` | Redo what was undone |
 | `Ctrl+O` | Import OPML |
 | `Ctrl+Shift+E` | Export OPML |
-| `Ctrl+F` | Search the articles |
-| `Delete` | Unsubscribe from the selected feed, or delete the selected saved view, category, or tag (asks first) |
+| `Ctrl+C` | Copy the selected text |
+| `Delete` | Unsubscribe from the selected feed, or delete the selected view, category, or tag (asks first) |
 | `?` | Show or hide the shortcuts |
+| `Ctrl+F` | Search the articles |
 | `Esc` | Close the shortcuts, or clear the search |
 | `Q`, `Ctrl+Q` | Quit |
 

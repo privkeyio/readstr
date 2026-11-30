@@ -9,6 +9,7 @@
 #include <QJsonObject>
 #include <QRegularExpression>
 #include <QStandardPaths>
+#include <algorithm>
 #include <cmath>
 
 #include "smallfile.h"
@@ -141,12 +142,47 @@ QString Theme::readColor(const QByteArray &colors, const char *key, const QStrin
     return match.hasMatch() ? match.captured(1) : fallback;
 }
 
-// Black or white, whichever reads on the accent (WCAG relative luminance).
-QString Theme::accentForeground() const {
-    const QColor c(m_accent);
+namespace {
+
+// WCAG relative luminance.
+double luminance(const QColor &c) {
     auto linear = [](double v) { return v <= .04045 ? v / 12.92 : std::pow((v + .055) / 1.055, 2.4); };
-    const double luminance = .2126 * linear(c.redF()) + .7152 * linear(c.greenF()) + .0722 * linear(c.blueF());
-    return luminance > .179 ? "black" : "white";
+    return .2126 * linear(c.redF()) + .7152 * linear(c.greenF()) + .0722 * linear(c.blueF());
+}
+
+QColor mix(const QColor &from, const QColor &to, double amount) {
+    const auto channel = [amount](int a, int b) { return qRound(a + (b - a) * amount); };
+    return QColor(channel(from.red(), to.red()), channel(from.green(), to.green()), channel(from.blue(), to.blue()));
+}
+
+// `color` itself when it reads on `background`, or else the colour nearest
+// it on the way to `toward` that does, so a theme is changed no more than
+// it takes to read it.
+QString readable(const QString &color, const QColor &toward, const QColor &background) {
+    const QColor original(color);
+    if (Theme::contrast(original, background) >= Theme::minimumContrast)
+        return color;
+    double low = 0, high = 1;
+    for (int step = 0; step < 16; ++step) {
+        const double middle = (low + high) / 2;
+        if (Theme::contrast(mix(original, toward, middle), background) >= Theme::minimumContrast)
+            high = middle;
+        else
+            low = middle;
+    }
+    return mix(original, toward, high).name();
+}
+
+} // namespace
+
+double Theme::contrast(const QColor &a, const QColor &b) {
+    const double x = luminance(a), y = luminance(b);
+    return (std::max(x, y) + .05) / (std::min(x, y) + .05);
+}
+
+// Black or white, whichever reads on the accent.
+QString Theme::accentForeground() const {
+    return luminance(QColor(m_accent)) > .179 ? "black" : "white";
 }
 
 void Theme::reload() {
@@ -169,9 +205,19 @@ void Theme::reload() {
             m_watcher.addPath(path);
 
     const QByteArray colors = readSmallFile(m_directory + "/theme/colors.toml");
-    const auto accent = readColor(colors, "accent", "#FFD60A");
     const auto background = readColor(colors, "background", "#0e0e10");
-    const auto foreground = readColor(colors, "foreground", "#ffffff");
+    // Text and links are drawn in the foreground and the accent, so a theme
+    // whose foreground or accent sits too close to its background gets them
+    // moved away from it until they read: towards white or black, on the
+    // foreground's side of the background where that is far enough, which
+    // keeps the accent's hue.
+    const QColor base(background);
+    const auto themed = readColor(colors, "foreground", "#ffffff");
+    QColor away = luminance(QColor(themed)) >= luminance(base) ? Qt::white : Qt::black;
+    if (contrast(away, base) < minimumContrast)
+        away = away == QColor(Qt::white) ? Qt::black : Qt::white;
+    const auto foreground = readable(themed, away, base);
+    const auto accent = readable(readColor(colors, "accent", "#FFD60A"), away, base);
     if (accent != m_accent || background != m_background || foreground != m_foreground) {
         m_accent = accent;
         m_background = background;

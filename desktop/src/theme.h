@@ -6,6 +6,8 @@
 #include <QProcess>
 #include <QTimer>
 
+class QColor;
+
 class Theme : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString accent READ accent NOTIFY changed)
@@ -30,6 +32,11 @@ public:
     bool listening() const { return m_events.state() == QLocalSocket::ConnectedState; }
 
     static QString readColor(const QByteArray &colors, const char *key, const QString &fallback);
+    // The WCAG contrast ratio of two colours, from 1 to 21.
+    static double contrast(const QColor &a, const QColor &b);
+    // WCAG AA for body text, which the foreground and the accent keep
+    // against the background.
+    static constexpr double minimumContrast = 4.5;
 
 signals:
     void changed();
