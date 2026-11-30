@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Synthetic rendering fixture, 2026-11-30: copies an Arabic-language news
+     blog's RSS (dir="rtl" wrapper, Arabic punctuation, Latin and Arabic-Indic
+     digits, a list and a quote). All content is made up. -->
+<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/">
+<channel>
+<title>مدونة الحديقة</title>
+<link>https://hadiqa.example.org/</link>
+<description>ملاحظات عن النباتات</description>
+<language>ar</language>
+<item>
+<title>كيف تسقي النعناع في الشتاء؟</title>
+<link>https://hadiqa.example.org/mint-winter</link>
+<guid>https://hadiqa.example.org/mint-winter</guid>
+<pubDate>Sun, 29 Nov 2026 22:00:00 +0000</pubDate>
+<content:encoded><![CDATA[<div dir="rtl"><p>النعناع نبات قوي، لكنه لا يحب البرد الشديد. في الشتاء نسقيه مرة كل ٧ أيام، أو كل 10 أيام إذا كان الجو رطبًا.</p><h2>الخطوات</h2><ol><li>تحقق من التربة بإصبعك.</li><li>اسقِ في الصباح، لا في المساء.</li><li>ضع الأصيص قرب النافذة.</li></ol><blockquote><p>«الماء الكثير يقتل أكثر مما يقتل العطش.»</p></blockquote><p>هل لديك سؤال؟ اكتب لنا!</p></div>]]></content:encoded>
+</item>
+</channel>
+</rss>

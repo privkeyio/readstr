@@ -114,8 +114,8 @@ Go with A. B can be added later as an optional "server account" backend behind t
 - **Markdown** (NIP-23): `QTextDocument::setMarkdown` (CommonMark + GFM) and then the same sanitizer.
 - **Video** (YouTube, Rumble, NIP-94): show the thumbnail. `Space`/`Enter` plays in **mpv**
   (on Omarchy, with yt-dlp), and `O` opens the browser. No embedded web view.
-- *Escape hatch:* if the typography falls short, put a locked-down `QtWebEngine` view
-  (JS off) behind a build flag. It costs about 100 MB of runtime, so it isn't the default.
+- *Escape hatch (considered, not taken):* a locked-down `QtWebEngine` view (JS off).
+  The rendering fixtures showed that it isn't needed. See 8.2.
 
 ---
 
@@ -260,8 +260,7 @@ for sync integration tests.
    bar widget and the CLI never require payment. Paid value comes later from an
    optional **Readstr account** (Phase 7) that unlocks server-only extras through the
    existing Flash subscription. There is no server-account mode in v1 (see 8.1).
-4. **Rendering: Qt rich text by default. QtWebEngine is optional and never required**
-   (see 8.2).
+4. **Rendering: Qt rich text only.** There is no QtWebEngine follow-up for now (see 8.2).
 5. *Still open:* **Sync event versioning.** Should we bump the `d`-tag schema if the
    desktop needs fields the web doesn't publish (e.g. folders)?
 
@@ -322,22 +321,84 @@ headings, lists, links, emphasis, blockquotes, `pre`/`code`, basic tables and im
 **QtWebEngine** is Chromium inside Qt, and it renders faithfully, the way omafeed's
 WebKitGTK does.
 
-- **Size and memory:** ~100+ MB installed and 150–300 MB of RAM for the renderer process.
+- **Size and memory:** about 200 MB installed with its Chromium, and 150–300 MB of RAM
+  for the renderer process.
 - **Security:** Chromium's patch cadence, so a larger attack surface even with JS off.
 - **Theming:** we'd have to inject CSS to theme it.
 
-**Recommendation:** default to rich text, because most feed content is simple prose that
-reads well in it.
+#### What the fixtures showed (2026-11-30)
 
-- Build a **rendering fixture set of ~30 real feeds** (Substack, WordPress, Ghost,
-  Medium, NIP-23 Markdown, GitHub releases) and screenshot them in the offscreen harness
-  to see where it falls short.
-- `O` (open original in browser) is always the escape hatch.
-- If the fixtures show real gaps, add WebEngine as an **optional dependency**
-  (`optdepends=('qt6-webengine: faithful article rendering')`). The QML `Loader` tries
-  `ReaderWebView.qml` and falls back to the rich-text view when the module isn't installed.
-  A settings toggle, "Full web rendering (uses more memory)", turns it on.
-- Nobody pays for Chromium unless they choose to, and the default install stays small.
+We checked in 30 synthetic fixtures under `desktop/tests/fixtures/rendering/`. Each one
+copies one platform's markup with made-up content: Substack, WordPress classic and
+Gutenberg, Ghost, Medium, Blogger, Hugo, Jekyll, a NIP-23 event, GitHub releases,
+YouTube, a podcast, PeerTube, and plain text. Others cover tables, code, math,
+footnotes, embeds, images, details/dl, Arabic, Hebrew, mixed direction, CJK, emoji,
+entities, CDATA, nested lists, and a long article.
+
+`bin/render-shots DIR` screenshots each one in the real window, offscreen, through the
+real parser, sanitizer and reader. `bin/test` runs the same loading as a quick check
+(under half a second): each fixture shows text exactly when the parser found some,
+nothing runs wider than the column, and no QML warning appears.
+
+- **Reads well in rich text:** prose, headings, lists, quotes, links, inline code,
+  `srcset`/`<picture>`/`data-src` images (as links, or local copies with Load remote
+  images on), simple tables, right-to-left paragraphs (each oriented on its own), CJK,
+  emoji, and long articles. This covers every blogging platform in the set.
+- **Fixed in the sanitizer and reader after the first shots** (each one has a test that
+  fails without the fix):
+  - iframes now become an `[embed: title (host)]` link instead of vanishing, the real
+    host always shown;
+  - `figcaption` becomes an italic paragraph;
+  - `summary` becomes a bold paragraph (the `details` are always open);
+  - `dl`/`dt`/`dd`, `sup` and `sub` are kept, so 10⁹ no longer reads as 109;
+  - `del`/`strike` are struck through;
+  - `kbd`/`samp`/`tt` use the code font;
+  - ruby annotations go in parentheses;
+  - a video's or audio's fallback content is kept;
+  - `pre` wraps instead of running off the column, and its long runs of blanks break,
+    as 65,536 in a row would hang Qt's line layout;
+  - at most 8 indenting blocks (`blockquote`, `ul`, `ol`, `dd`) nest, as a column
+    narrowed to a character made the reader take seconds to draw.
+- **Still short:**
+  - MathML is dropped, KaTeX shows its flattened copy, and MathJax shows its TeX source.
+  - `colspan`/`rowspan` are lost, a table's `<caption>` text is lost, and Qt breaks
+    narrow header words inside wide tables.
+  - Code blocks have no background and no highlighting colours.
+  - Task-list checkboxes lose their state.
+  - Markdown footnotes show as `[^1]`.
+  - In-page `#fragment` links open the browser instead of scrolling.
+
+  Some gaps are outside rendering: YouTube's `media:description`, podcast and video
+  enclosures, and named entities such as `&eacute;` (bead readstr-lg8).
+
+**Decision (accepted): Qt rich text only. There is no QtWebEngine follow-up for now.**
+
+The shots don't show a gap that WebEngine would close at a price worth paying:
+
+- **Embeds need JavaScript.** Players and social embeds need JavaScript, which stays off,
+  so WebEngine would show the same dead box that the `[embed: …]` link now replaces.
+- **Remote loads would need their own gate.** Remote images and styles would need a
+  `QWebEngineUrlRequestInterceptor` to keep the Load remote images promise. KaTeX's
+  output still needs its remote stylesheet and fonts, which would stay blocked.
+- **It only helps math and complex tables.** Those are what it would really improve.
+  Both are rare in the feeds Readstr targets, and `O` opens the original in the browser.
+- **The cost is large.** About 200 MB of optional dependency and a Chromium process
+  per window, for one view. It also needs theme CSS injection and its own key handling
+  so that J, K and Space keep working. Omarchy apps are one simple window.
+
+**If math- or table-heavy feeds become a real complaint**, the follow-up would look like
+this:
+
+- an `optdepends=('qt6-webengine: faithful article rendering')`;
+- `ReaderWebView.qml` behind a `Loader` that falls back to the rich-text reader when the
+  module is missing;
+- a "Full web rendering (uses more memory)" settings toggle, off by default;
+- JavaScript, plugins and local-file access off;
+- every request blocked by an interceptor except the image copies already cached
+  locally;
+- the same sanitized HTML as input.
+
+Until then, the remaining gaps go to the sanitizer and parser as small beads.
 
 ## References
 

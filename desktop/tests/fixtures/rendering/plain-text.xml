@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Synthetic rendering fixture, 2026-11-30: copies a minimal hand-written or
+     forum-generated RSS 2.0 item whose description is plain text only, with
+     line breaks, an ampersand, angle brackets and a bare URL. All content is
+     made up. -->
+<rss version="2.0">
+<channel>
+<title>Village Notice Board</title>
+<link>https://notices.example.org/</link>
+<description>Posted notices</description>
+<item>
+<title>Lost: one grey glove</title>
+<link>https://notices.example.org/n/381</link>
+<guid>https://notices.example.org/n/381</guid>
+<pubDate>Mon, 30 Nov 2026 02:00:00 +0000</pubDate>
+<description>Found near the bus stop on Tuesday morning.
+Left hand, wool, a little worn at the thumb.
+
+Ask at the shop &amp; they will hand it over.
+Please do not use the box marked &lt;returns&gt; for it.
+
+Details: https://notices.example.org/n/381</description>
+</item>
+</channel>
+</rss>

@@ -99,6 +99,8 @@
     "one": "%Ln feed er eksporteret til %1",
     "other": "%Ln feeds er eksporteret til %1"
   },
+  "[embed: %1 (%2)]": "[indlejret: %1 (%2)]",
+  "[embed: %1]": "[indlejret: %1]",
   "[image]": "[billede]",
   "[image: %1]": "[billede: %1]",
   "OPML files": "OPML-filer",

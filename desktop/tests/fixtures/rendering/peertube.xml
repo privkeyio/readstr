@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Synthetic rendering fixture, 2026-11-30: copies the markup structure of a
+     PeerTube instance's video RSS (media:group with several media:content
+     files, media:player, an enclosure of the torrent, and an HTML
+     description with an embed iframe). All content is made up. -->
+<rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/">
+<channel>
+<title>Open Kiln</title>
+<link>https://tube.example.social/c/openkiln/videos</link>
+<description>Pottery videos from a shared studio</description>
+<generator>PeerTube - https://tube.example.social</generator>
+<item>
+<title><![CDATA[Throwing a lidded jar]]></title>
+<link>https://tube.example.social/w/7Hk3mQpLzN2</link>
+<guid>https://tube.example.social/w/7Hk3mQpLzN2</guid>
+<dc:creator><![CDATA[Open Kiln]]></dc:creator>
+<pubDate>Mon, 30 Nov 2026 02:30:00 GMT</pubDate>
+<description><![CDATA[A slow, narrated throw of a lidded jar.]]></description>
+<content:encoded><![CDATA[<p>A slow, narrated throw of a lidded jar.</p><p>Clay: <em>buff stoneware</em>, about 1.2 kg.</p><p><iframe width="560" height="315" sandbox="allow-same-origin allow-scripts allow-popups" title="Throwing a lidded jar" src="https://tube.example.social/videos/embed/7Hk3mQpLzN2" frameborder="0" allowfullscreen></iframe></p>]]></content:encoded>
+<enclosure url="https://tube.example.social/lazy-static/torrents/7Hk3mQpLzN2-720.torrent" length="31415" type="application/x-bittorrent"/>
+<media:group>
+<media:content url="https://tube.example.social/static/web-videos/7Hk3mQpLzN2-720.mp4" fileSize="81234567" type="video/mp4" framerate="30" duration="612" height="720" isDefault="true"/>
+<media:content url="https://tube.example.social/static/web-videos/7Hk3mQpLzN2-360.mp4" fileSize="31234567" type="video/mp4" framerate="30" duration="612" height="360"/>
+</media:group>
+<media:player url="https://tube.example.social/videos/embed/7Hk3mQpLzN2" height="315" width="560"/>
+<media:thumbnail url="https://tube.example.social/lazy-static/thumbnails/7Hk3mQpLzN2.jpg" height="122" width="223"/>
+<media:title type="plain">Throwing a lidded jar</media:title>
+<media:description type="plain">A slow, narrated throw of a lidded jar.</media:description>
+<media:rating>nonadult</media:rating>
+</item>
+</channel>
+</rss>

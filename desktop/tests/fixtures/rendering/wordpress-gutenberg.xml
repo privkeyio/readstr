@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Synthetic rendering fixture, 2026-11-30: copies the markup structure of a
+     block-editor (Gutenberg) WordPress feed: wp-block-image figure with
+     figcaption, pullquote, table block, code block, YouTube embed block,
+     buttons, separator, gallery. All content is made up. -->
+<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:dc="http://purl.org/dc/elements/1.1/">
+<channel>
+<title>Field Notes on Moss</title>
+<link>https://moss.example.net</link>
+<description>Bryophytes, mostly</description>
+<item>
+<title>Three mosses on one wall</title>
+<link>https://moss.example.net/three-mosses/</link>
+<dc:creator><![CDATA[moss]]></dc:creator>
+<pubDate>Mon, 30 Nov 2026 07:00:00 +0000</pubDate>
+<guid isPermaLink="false">https://moss.example.net/?p=77</guid>
+<description><![CDATA[A garden wall hosts three species in a hand's width.]]></description>
+<content:encoded><![CDATA[
+<p>A garden wall hosts three species in a hand&#8217;s width.</p>
+
+<figure class="wp-block-image size-large"><img decoding="async" width="1024" height="576" src="https://moss.example.net/wp-content/uploads/2026/11/wall-1024x576.jpg" alt="Green cushions on brick" class="wp-image-78" srcset="https://moss.example.net/wp-content/uploads/2026/11/wall-1024x576.jpg 1024w, https://moss.example.net/wp-content/uploads/2026/11/wall-768x432.jpg 768w" sizes="(max-width: 1024px) 100vw, 1024px" /><figcaption class="wp-element-caption">The north face, after rain.</figcaption></figure>
+
+<h2 class="wp-block-heading">What grows where</h2>
+
+<figure class="wp-block-table"><table><thead><tr><th>Species</th><th>Height</th><th>Light</th></tr></thead><tbody><tr><td>Wall screw-moss</td><td>1 cm</td><td>Full sun</td></tr><tr><td>Silver thread-moss</td><td>0.5 cm</td><td>Any</td></tr></tbody></table><figcaption class="wp-element-caption">Measured with a ruler, roughly.</figcaption></figure>
+
+<figure class="wp-block-pullquote"><blockquote><p>Moss does not need the wall. The wall needs the moss.</p><cite>A gardener, probably</cite></blockquote></figure>
+
+<pre class="wp-block-code"><code>count = sum(1 for cushion in wall if cushion.green)</code></pre>
+
+<figure class="wp-block-embed is-type-video is-provider-youtube wp-block-embed-youtube wp-embed-aspect-16-9 wp-has-aspect-ratio"><div class="wp-block-embed__wrapper">
+<iframe title="Moss time-lapse" width="500" height="281" src="https://www.youtube.example/embed/AbCdEfGhIjK?feature=oembed" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media" allowfullscreen></iframe>
+</div><figcaption class="wp-element-caption">A week of growth in ten seconds.</figcaption></figure>
+
+<div class="wp-block-buttons is-layout-flex"><div class="wp-block-button"><a class="wp-block-button__link wp-element-button" href="https://moss.example.net/guide/">Read the field guide</a></div></div>
+
+<hr class="wp-block-separator has-alpha-channel-opacity"/>
+
+<figure class="wp-block-gallery has-nested-images columns-2 is-cropped"><figure class="wp-block-image size-large"><img decoding="async" src="https://moss.example.net/wp-content/uploads/2026/11/a.jpg" alt="Close-up one" class="wp-image-79"/></figure><figure class="wp-block-image size-large"><img decoding="async" src="https://moss.example.net/wp-content/uploads/2026/11/b.jpg" alt="Close-up two" class="wp-image-80"/></figure><figcaption class="blocks-gallery-caption wp-element-caption">Two cushions, side by side.</figcaption></figure>
+]]></content:encoded>
+</item>
+</channel>
+</rss>

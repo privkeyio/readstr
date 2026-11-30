@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Synthetic rendering fixture, 2026-11-30: copies the markup of Chinese,
+     Japanese and Korean blogs: long runs without spaces, full-width
+     punctuation, ruby annotations, and mixed Latin text. All content is made
+     up. -->
+<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/">
+<channel>
+<title>东亚手记</title>
+<link>https://dongya.example.cn/</link>
+<description>中文、日本語、한국어</description>
+<item>
+<title>茶的三种写法：茶、お茶、차</title>
+<link>https://dongya.example.cn/tea</link>
+<guid>https://dongya.example.cn/tea</guid>
+<pubDate>Sun, 29 Nov 2026 20:30:00 +0000</pubDate>
+<content:encoded><![CDATA[<h2>中文</h2>
+<p>早上泡一壶绿茶，水温大约八十度，不要用刚烧开的水，否则茶叶会变苦。第一泡倒掉，第二泡最香，第三泡以后味道慢慢变淡，这时候可以加一点热水继续喝，一直喝到下午也没有问题。</p>
+<h2>日本語</h2>
+<p><ruby>抹茶<rp>(</rp><rt>まっちゃ</rt><rp>)</rp></ruby>は<ruby>茶筅<rt>ちゃせん</rt></ruby>で点てます。お湯は七十度くらいがちょうどいいです。「ゆっくり、静かに」が大切です。</p>
+<h2>한국어</h2>
+<p>보리차는 여름에도 겨울에도 마십니다. 물 1리터에 보리 두 숟가락을 넣고 10분 정도 끓이면 됩니다.</p>
+<p>English in the middle: 茶 (tea) is read <em>chá</em> in Mandarin, <em>cha</em> in Japanese, and 차 <em>cha</em> in Korean.</p>]]></content:encoded>
+</item>
+</channel>
+</rss>
