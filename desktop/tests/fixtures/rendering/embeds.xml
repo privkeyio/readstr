@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Synthetic rendering fixture, 2026-11-30: copies the embed markup feeds
+     carry: a YouTube and a Vimeo iframe, a Twitter/X blockquote with its
+     widgets script, an Instagram blockquote, a CodePen paragraph, a video
+     element with fallback text, and an object/embed pair. All content is
+     made up. -->
+<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/">
+<channel>
+<title>Link Roundup</title>
+<link>https://roundup.example.com/</link>
+<description>Things worth embedding</description>
+<item>
+<title>Five embeds and a sandwich</title>
+<link>https://roundup.example.com/five-embeds</link>
+<guid>https://roundup.example.com/five-embeds</guid>
+<pubDate>Sun, 29 Nov 2026 23:30:00 +0000</pubDate>
+<content:encoded><![CDATA[<p>First, a video.</p>
+<iframe width="560" height="315" src="https://www.youtube-nocookie.example/embed/QwErTyUiOpA" title="YouTube video player" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
+<p>Then another, on Vimeo.</p>
+<div style="padding:56.25% 0 0 0;position:relative;"><iframe src="https://player.vimeo.example/video/987654?h=abc123&amp;badge=0" style="position:absolute;top:0;left:0;width:100%;height:100%;" frameborder="0" allow="autoplay; fullscreen" title="Sandwich assembly"></iframe></div>
+<p>A post:</p>
+<blockquote class="twitter-tweet"><p lang="en" dir="ltr">The best sandwich is the one you are holding. <a href="https://t.example/AbCdEf">pic.example/xyz</a></p>&mdash; Sandwich Fan (@sandwich_fan_example) <a href="https://x.example/sandwich_fan_example/status/1234567890123456789?ref_src=twsrc%5Etfw">November 29, 2026</a></blockquote> <script async src="https://platform.x.example/widgets.js" charset="utf-8"></script>
+<blockquote class="instagram-media" data-instgrm-permalink="https://www.instagram.example/p/C0ffee/" data-instgrm-version="14" style="background:#FFF;"><div style="padding:16px;"><a href="https://www.instagram.example/p/C0ffee/" target="_blank">View this post on Instagram</a></div></blockquote><script async src="//www.instagram.example/embed.js"></script>
+<p class="codepen" data-height="300" data-default-tab="html,result" data-slug-hash="abcDEF" data-user="sample-pen">See the Pen <a href="https://codepen.example/sample-pen/pen/abcDEF">Sandwich CSS</a> by Sample Pen.</p><script async src="https://cpwebassets.codepen.example/assets/embed/ei.js"></script>
+<video controls width="640" poster="https://roundup.example.com/poster.jpg"><source src="https://roundup.example.com/sandwich.webm" type="video/webm"><source src="https://roundup.example.com/sandwich.mp4" type="video/mp4">Download the <a href="https://roundup.example.com/sandwich.mp4">sandwich video</a>.</video>
+<object data="https://roundup.example.com/old.swf" type="application/x-shockwave-flash" width="400" height="300"><param name="movie" value="https://roundup.example.com/old.swf"><embed src="https://roundup.example.com/old.swf" width="400" height="300"></object>
+<p>And the sandwich: cheese.</p>]]></content:encoded>
+</item>
+</channel>
+</rss>

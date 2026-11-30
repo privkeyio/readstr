@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Synthetic rendering fixture, 2026-11-30: copies the markup structure of a
+     YouTube channel Atom feed (yt:videoId, media:group with title, content,
+     thumbnail, a plain-text description and media:community). The entry has
+     no Atom content or summary. All content is made up. -->
+<feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns:media="http://search.yahoo.com/mrss/" xmlns="http://www.w3.org/2005/Atom">
+ <link rel="self" href="https://www.youtube.example/feeds/videos.xml?channel_id=UCaaaaaaaaaaaaaaaaaaaaaa"/>
+ <id>yt:channel:aaaaaaaaaaaaaaaaaaaaaa</id>
+ <yt:channelId>aaaaaaaaaaaaaaaaaaaaaa</yt:channelId>
+ <title>Bench Lathe Channel</title>
+ <link rel="alternate" href="https://www.youtube.example/channel/UCaaaaaaaaaaaaaaaaaaaaaa"/>
+ <published>2020-01-01T00:00:00+00:00</published>
+ <entry>
+  <id>yt:video:ZyXwVuTsRqP</id>
+  <yt:videoId>ZyXwVuTsRqP</yt:videoId>
+  <yt:channelId>UCaaaaaaaaaaaaaaaaaaaaaa</yt:channelId>
+  <title>Turning a brass knob in four minutes</title>
+  <link rel="alternate" href="https://www.youtube.example/watch?v=ZyXwVuTsRqP"/>
+  <author>
+   <name>Bench Lathe Channel</name>
+   <uri>https://www.youtube.example/channel/UCaaaaaaaaaaaaaaaaaaaaaa</uri>
+  </author>
+  <published>2026-11-30T03:30:00+00:00</published>
+  <updated>2026-11-30T03:31:00+00:00</updated>
+  <media:group>
+   <media:title>Turning a brass knob in four minutes</media:title>
+   <media:content url="https://www.youtube.example/v/ZyXwVuTsRqP?version=3" type="application/x-shockwave-flash" width="640" height="390"/>
+   <media:thumbnail url="https://i.ytimg.example/vi/ZyXwVuTsRqP/hqdefault.jpg" width="480" height="360"/>
+   <media:description>A quick one today: a knob for the drill press.
+
+00:00 Intro
+01:10 Facing
+02:45 Knurling
+
+Tools used: https://bench.example.com/tools</media:description>
+   <media:community>
+    <media:starRating count="321" average="5.00" min="1" max="5"/>
+    <media:statistics views="4567"/>
+   </media:community>
+  </media:group>
+ </entry>
+</feed>

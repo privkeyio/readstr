@@ -13,8 +13,10 @@
 #include <QQmlContext>
 #include <QQmlProperty>
 #include <QQmlEngine>
+#include <QPainter>
 #include <QProcess>
 #include <QQuickItem>
+#include <QQuickItemGrabResult>
 #include <QQuickStyle>
 #include <QQuickTextDocument>
 #include <QQuickWindow>
@@ -8224,6 +8226,380 @@ private slots:
         QVERIFY2(out.startsWith('a') && out.endsWith('b'), qPrintable(out));
     }
 
+    // Markup Qt's rich text lacks, as the rendering fixtures showed it lost,
+    // becomes the nearest thing Qt shows, with no attribute but a link's
+    // checked href: an embed a link to it, a caption an italic paragraph, a
+    // summary a bold one, an annotation its text in parentheses, and a
+    // video its fallback. Superscripts, subscripts, and definition lists
+    // stay, as Qt knows them.
+    void sanitizerShowsWhatQtLacks_data()
+    {
+        QTest::addColumn<QString>("html");
+        QTest::addColumn<QString>("expected");
+        QTest::newRow("iframe") << "a<iframe src=\"https://www.youtube.example/embed/x\" title=\"A talk\" "
+                                   "style=\"width:100%\" allowfullscreen>fallback</iframe>b"
+                                << "a<a href=\"https://www.youtube.example/embed/x\">[embed: A talk (www.youtube.example)]</a>b";
+        QTest::newRow("iframe without title") << "<iframe src=//player.vimeo.example/video/1></iframe>"
+                                              << "<a href=\"https://player.vimeo.example/video/1\">"
+                                                 "[embed: player.vimeo.example]</a>";
+        QTest::newRow("iframe in a link") << "<a href=https://a.example/>see <iframe src=https://b.example/ "
+                                             "title=t></iframe></a>"
+                                          << "<a href=\"https://a.example/\">see [embed: t (b.example)]</a>";
+        QTest::newRow("iframe not on the web") << "a<iframe src=\"javascript:alert(1)\" title=t></iframe>"
+                                                  "<iframe srcdoc=\"&lt;p&gt;x\"></iframe>b"
+                                               << "ab";
+        QTest::newRow("figcaption") << "<figure><img src=https://t.example/a.png alt=x><figcaption>The "
+                                       "<b>cap</b></figcaption></figure>after"
+                                    << "<a href=\"https://t.example/a.png\">[image: x]</a>"
+                                       "<p><em>The <b>cap</b></em></p>after";
+        QTest::newRow("details") << "<details open><summary>Q?</summary>A.</details>"
+                                 << "<p><strong>Q?</strong></p>A.<br>";
+        QTest::newRow("definition list") << "<dl><dt>Term</dt><dd>Its meaning</dd></dl>"
+                                         << "<dl><dt>Term</dt><dd>Its meaning</dd></dl>";
+        QTest::newRow("sup and sub") << "H<sub>2</sub>O, 10<sup>9</sup> m<sup class=x>3</sup>"
+                                     << "H<sub>2</sub>O, 10<sup>9</sup> m<sup>3</sup>";
+        QTest::newRow("aliases") << "<del>a</del><strike>b</strike><kbd>c</kbd><tt>d</tt><samp>e</samp>"
+                                 << "<s>a</s><s>b</s><code>c</code><code>d</code><code>e</code>";
+        QTest::newRow("ruby") << QString::fromUtf8("<ruby>漢<rp>(</rp><rt>kan</rt><rp>)</rp>字<rt>ji</rt></ruby>")
+                              << QString::fromUtf8("漢(kan)字(ji)");
+        // rp and rt may leave out their end tags; a stray end tag is no
+        // annotation.
+        QTest::newRow("ruby without end tags") << QString::fromUtf8("<ruby>漢<rp>(<rt>kan<rp>)</ruby>after")
+                                               << QString::fromUtf8("漢(kan)after");
+        QTest::newRow("ruby before a paragraph")
+            << QString::fromUtf8("<ruby>漢<rp>(<rt>kan<rp>)</ruby><p>REST</p>") << QString::fromUtf8("漢(kan)<p>REST</p>");
+        QTest::newRow("rt left open") << QString::fromUtf8("<ruby>漢<rt>kan</ruby>x") << QString::fromUtf8("漢(kan)x");
+        QTest::newRow("rt after rt") << QString::fromUtf8("<ruby>漢<rt>kan<rt>ji</ruby>")
+                                     << QString::fromUtf8("漢(kan)(ji)");
+        QTest::newRow("rt at the end") << QString::fromUtf8("<ruby>漢<rt>kan") << QString::fromUtf8("漢(kan)");
+        QTest::newRow("stray rt end") << "a</rt>b</rp>c" << "abc";
+        // Nor does a fallback or annotation left open run past its block.
+        QTest::newRow("rp left open") << "<p><rp>(</p>after" << "<p></p>after";
+        QTest::newRow("ruby left open")
+            << QString::fromUtf8("<p><ruby>漢<rp>(<rt>kan<rp>)</p>more") << QString::fromUtf8("<p>漢(kan)</p>more");
+        QTest::newRow("stray rp") << "a<rp>b<p>c</p>" << "a<p>c</p>";
+        QTest::newRow("rt left open across a paragraph")
+            << QString::fromUtf8("<p><ruby>漢<rt>kan</p>more") << QString::fromUtf8("<p>漢(kan)</p>more");
+        // That holds as well for a block that was not shown, an indenting
+        // one past the limit or a caption past the depth.
+        QTest::newRow("rp left open in a skipped blockquote")
+            << QString("<blockquote>").repeated(Sanitizer::maxIndentDepth + 1)
+                   + "<ruby>a<rp>(</blockquote>after<em>more</em>"
+            << QString("<blockquote>").repeated(Sanitizer::maxIndentDepth) + "aafter<em>more</em>"
+                   + QString("</blockquote>").repeated(Sanitizer::maxIndentDepth);
+        QTest::newRow("rt left open in a skipped blockquote")
+            << QString("<blockquote>").repeated(Sanitizer::maxIndentDepth + 1) + "<ruby>a<rt>b</blockquote>after"
+            << QString("<blockquote>").repeated(Sanitizer::maxIndentDepth) + "a(b)after"
+                   + QString("</blockquote>").repeated(Sanitizer::maxIndentDepth);
+        QTest::newRow("rp left open in a skipped figcaption")
+            << "<p>" + QString("<b>").repeated(Sanitizer::maxDepth - 1) + "<figcaption>c<ruby>a<rp>(</figcaption>d</p>"
+            << "<p>" + QString("<b>").repeated(Sanitizer::maxDepth - 1) + "cad"
+                   + QString("</b>").repeated(Sanitizer::maxDepth - 1) + "</p>";
+        QTest::newRow("rt left open in a skipped figcaption")
+            << "<p>" + QString("<b>").repeated(Sanitizer::maxDepth - 1) + "<figcaption>c<ruby>a<rt>b</figcaption>d</p>"
+            << "<p>" + QString("<b>").repeated(Sanitizer::maxDepth - 1) + "ca(b)d"
+                   + QString("</b>").repeated(Sanitizer::maxDepth - 1) + "</p>";
+        // A caption's or summary's end closes what its start opened, and
+        // only that.
+        QTest::newRow("stray figcaption end") << "<p>a</figcaption>b</p>" << "<p>ab</p>";
+        QTest::newRow("stray summary end") << "<p>a</summary>b</p>" << "<p>ab</p>";
+        QTest::newRow("figcaption holding a paragraph") << "<figcaption><p>x</figcaption>y"
+                                                        << "<p><em><p>x</p></em></p>y";
+        QTest::newRow("figcaption past the depth")
+            << "<p>" + QString("<b>").repeated(Sanitizer::maxDepth - 1) + "<figcaption>c</figcaption>d</p>"
+            << "<p>" + QString("<b>").repeated(Sanitizer::maxDepth - 1) + "cd"
+                   + QString("</b>").repeated(Sanitizer::maxDepth - 1) + "</p>";
+        // A lazy loader's iframe has its address in data-src.
+        QTest::newRow("lazy iframe") << "<iframe src=\"about:blank\" data-src=\"https://v.example/e/1\" title=t>"
+                                        "</iframe><iframe data-src=https://v.example/e/2></iframe>"
+                                     << "<a href=\"https://v.example/e/1\">[embed: t (v.example)]</a>"
+                                        "<a href=\"https://v.example/e/2\">[embed: v.example]</a>";
+        // The label always shows the real host, which a title cannot pass
+        // for or fake another label beside.
+        QTest::newRow("iframe title like a host") << "<iframe src=https://evil.example/ title=youtube.com></iframe>"
+                                                  << "<a href=\"https://evil.example/\">"
+                                                     "[embed: youtube.com (evil.example)]</a>";
+        QTest::newRow("iframe title faking a label")
+            << "<iframe src=https://evil.example/ title=\"x] [embed: bank.example\"></iframe>"
+            << "<a href=\"https://evil.example/\">[embed: x embed: bank.example (evil.example)]</a>";
+        QTest::newRow("iframe with userinfo")
+            << "<iframe src=\"https://youtube.com@evil.example/v\" title=t></iframe>"
+               "<iframe src=\"https://youtube.com:pw@evil.example/w\"></iframe>"
+            << "<a href=\"https://evil.example/v\">[embed: t (evil.example)]</a>"
+               "<a href=\"https://evil.example/w\">[embed: evil.example]</a>";
+        QTest::newRow("iframe on an IDN host")
+            << QString::fromUtf8("<iframe src=\"https://bücher.example/v\" title=t></iframe>"
+                                 "<iframe src=\"https://xn--bcher-kva.example/w\"></iframe>")
+            << "<a href=\"https://xn--bcher-kva.example/v\">[embed: t (xn--bcher-kva.example)]</a>"
+               "<a href=\"https://xn--bcher-kva.example/w\">[embed: xn--bcher-kva.example]</a>";
+        QTest::newRow("iframe javascript with a tab")
+            << "a<iframe src=\"JaVa\tScRiPt:alert(1)\" title=t></iframe>"
+               "<iframe src=\"JaVa&#9;ScRiPt:alert(1)\"></iframe><iframe src=\" javascript:x\" title=u></iframe>b"
+            << "ab";
+        QTest::newRow("iframe hostile title")
+            << QString("<iframe src=https://v.example/ title=\"<b>x</b> &quot;q&quot; ") + QChar(0x202E)
+                   + "z\"></iframe>"
+            << "<a href=\"https://v.example/\">[embed: &lt;b&gt;x&lt;/b&gt; &quot;q&quot; z (v.example)]</a>";
+        QTest::newRow("video fallback") << "<video src=https://t.example/v.mp4 poster=https://t.example/p.png>"
+                                           "<source src=https://t.example/v.webm>Get <a href=https://t.example/v.mp4>"
+                                           "the video</a></video>"
+                                        << "Get <a href=\"https://t.example/v.mp4\">the video</a>";
+    }
+
+    void sanitizerShowsWhatQtLacks()
+    {
+        QFETCH(QString, html);
+        QFETCH(QString, expected);
+        QCOMPARE(Sanitizer::toRichText(html, QUrl("https://blog.example.com/")), expected);
+    }
+
+    // The search index has an embed's title for its words, as it has an
+    // image's description, and not the label's word for embed.
+    void sanitizerIndexesAnEmbedByItsTitle()
+    {
+        Sanitizer::Options options;
+        options.imageLabels = false;
+        QCOMPARE(Sanitizer::toRichText("a<iframe src=https://v.example/1 title=\"Moss time-lapse\"></iframe>b"
+                                       "<iframe src=https://v.example/2></iframe>",
+                                       QUrl(), options),
+                 QString("a <a href=\"https://v.example/1\">Moss time-lapse</a> b"));
+        // Nor does an annotation's left-open fallback hide the rest.
+        QCOMPARE(Sanitizer::toRichText(QString::fromUtf8("<ruby>漢<rp>(<rt>kan<rp>)</ruby>after"), QUrl(), options),
+                 QString::fromUtf8("漢(kan)after"));
+        QCOMPARE(Sanitizer::toRichText("<p><rp>(</p>after", QUrl(), options), QString("<p></p>after"));
+        QCOMPARE(Sanitizer::toRichText(QString::fromUtf8("<p><ruby>漢<rp>(<rt>kan<rp>)</p>more"), QUrl(), options),
+                 QString::fromUtf8("<p>漢(kan)</p>more"));
+    }
+
+    // An image in a video's or audio's fallback is an image like any other:
+    // found for fetching, a link until fetched, and shown only from a local
+    // file. Its sources and tracks leave nothing.
+    void sanitizerTreatsMediaFallbackImagesAsImages()
+    {
+        const QUrl base("https://blog.example.com/");
+        const QString html = "<video src=https://t.example/v.mp4 poster=https://t.example/p.png>"
+                             "<source src=https://t.example/v.webm type=video/webm>"
+                             "<track src=https://t.example/c.vtt kind=captions>"
+                             "<img src=https://t.example/f.png alt=still></video>"
+                             "<audio><source src=https://t.example/a.ogg><img src=https://t.example/g.png></audio>";
+        QStringList found;
+        Sanitizer::Options options;
+        options.images.found = &found;
+        const QString linked = Sanitizer::toRichText(html, base, options);
+        QCOMPARE(linked, QString("<a href=\"https://t.example/f.png\">[image: still]</a>"
+                                 "<a href=\"https://t.example/g.png\">[image]</a>"));
+        QCOMPARE(found, QStringList({"https://t.example/f.png", "https://t.example/g.png"}));
+
+        QHash<QString, Sanitizer::LocalImage> local{
+            {"https://t.example/f.png", {QUrl::fromLocalFile("/cache/images/f.jpg"), 320}},
+            {"https://t.example/g.png", {QUrl("https://elsewhere.example/g.jpg"), 10}},
+        };
+        found.clear();
+        options.images = {&local, &found};
+        const QString shown = Sanitizer::toRichText(html, base, options);
+        QCOMPARE(shown, QString("<p><img src=\"file:///cache/images/f.jpg\" width=\"320\" style=\"max-width: 100%\">"
+                                "</p><a href=\"https://t.example/g.png\">[image]</a>"));
+        for (const QString &out : {linked, shown}) {
+            for (const auto &match : QRegularExpression("<img src=\"([^\"]*)\"").globalMatch(out))
+                QVERIFY2(match.captured(1).startsWith("file:///"), qPrintable(out));
+            for (const char *gone : {"source", "track", "v.webm", "c.vtt", "a.ogg", "v.mp4", "p.png"})
+                QVERIFY2(!out.contains(gone), qPrintable(out));
+        }
+    }
+
+    // An image's and an embed's description is shown on one line, with no
+    // NUL and never half a surrogate pair where it is cut short.
+    void sanitizerCleansShortDescriptions()
+    {
+        const QUrl base("https://blog.example.com/");
+        QCOMPARE(Sanitizer::toRichText(QString("<img src=https://t.example/a.png alt=\"a") + QChar(0) + "b\">", base),
+                 QString("<a href=\"https://t.example/a.png\">[image: a") + QChar(0xFFFD) + "b]</a>");
+        QCOMPARE(Sanitizer::toRichText(QString("<iframe src=https://v.example/ title=\"a") + QChar(0) + "b\">", base),
+                 QString("<a href=\"https://v.example/\">[embed: a") + QChar(0xFFFD) + "b (v.example)]</a>");
+        const QString emoji = QString::fromUcs4(U"\U0001F600");
+        const QString cut = Sanitizer::toRichText(
+            "<img src=https://t.example/a.png alt=\"" + QString(199, 'a') + emoji + "zz\">", base);
+        QCOMPARE(cut, "<a href=\"https://t.example/a.png\">[image: " + QString(199, 'a') + QChar(0x2026) + "]</a>");
+        const QString whole = Sanitizer::toRichText(
+            "<img src=https://t.example/a.png alt=\"" + QString(198, 'a') + emoji + "zz\">", base);
+        QCOMPARE(whole, "<a href=\"https://t.example/a.png\">[image: " + QString(198, 'a') + emoji + QChar(0x2026)
+                            + "]</a>");
+    }
+
+    // The reader wraps code (white-space: pre-wrap), and Qt's line layout
+    // never finishes on a run of 65,536 blanks in it, however the run is
+    // spelled: so a pre's blank runs are broken as its words are, and a
+    // paragraph's, which Qt collapses, are left alone.
+    void sanitizerBreaksBlankRunsInCode_data()
+    {
+        QTest::addColumn<QString>("html");
+        const int n = 70000;
+        QTest::newRow("spaces") << "<pre>a" + QString(n, ' ') + "b</pre>";
+        QTest::newRow("split by tags") << "<pre>a" + QString(" <b> </b>").repeated(n / 2) + "b</pre>";
+        QTest::newRow("entities") << "<pre>a" + QString("&#32;").repeated(n) + "b</pre>";
+        QTest::newRow("tabs") << "<pre>a" + QString(n, '\t') + "b</pre>";
+        QTest::newRow("ideographic spaces") << "<pre>a" + QString(n, QChar(0x3000)) + "b</pre>";
+        QTest::newRow("en quads") << "<pre>a" + QString(n, QChar(0x2000)) + "b</pre>";
+        QTest::newRow("in code") << "<pre><code>a" + QString(n, ' ') + "b</code></pre>";
+    }
+
+    void sanitizerBreaksBlankRunsInCode()
+    {
+        QFETCH(QString, html);
+        // A regression leaves Qt's layout running for good rather than
+        // failing, so the row runs again in a process of its own, which is
+        // stopped when it overruns. QTEST_FUNCTION_TIMEOUT cannot do this
+        // for one test: it is read once, when the run starts, and it aborts
+        // the whole run. The child has the variable set, so it lays the
+        // text out itself and starts no child of its own.
+        if (qgetenv("READSTR_LAYOUT_CHILD") != "1") {
+            QProcess child;
+            QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+            environment.insert("READSTR_LAYOUT_CHILD", "1");
+            child.setProcessEnvironment(environment);
+            child.setProcessChannelMode(QProcess::MergedChannels);
+            child.start(QCoreApplication::applicationFilePath(),
+                        {QString::fromUtf8(QTest::currentTestFunction()) + ':'
+                         + QString::fromUtf8(QTest::currentDataTag())});
+            const bool finished = child.waitForFinished(60000);
+            if (!finished) {
+                child.kill();
+                child.waitForFinished();
+            }
+            const QByteArray output = child.readAll();
+            QVERIFY2(finished, ("the layout did not finish\n" + output).constData());
+            QVERIFY2(child.exitStatus() == QProcess::NormalExit && child.exitCode() == 0, output.constData());
+            return;
+        }
+        const QString out = Sanitizer::toRichText(html, QUrl("https://blog.example.com/"));
+        // The style the reader puts before every article, as ReaderPane.qml
+        // spells it.
+        QFile pane(QFINDTESTDATA("../src/ReaderPane.qml"));
+        QVERIFY(pane.open(QIODevice::ReadOnly));
+        const QString qml = QString::fromUtf8(pane.readAll());
+        const qsizetype from = qml.indexOf("text: \"<style>"), to = qml.indexOf("</style>\"", from);
+        QVERIFY(from >= 0 && to > from);
+        QString style;
+        for (const auto &literal : QRegularExpression("\"((?:[^\"\\\\]|\\\\.)*)\"").globalMatch(qml.mid(from, to + 9 - from)))
+            style += literal.captured(1);
+        QVERIFY2(style.contains("pre-wrap"), qPrintable(style));
+        QElapsedTimer timer;
+        timer.start();
+        QTextDocument document;
+        document.setTextWidth(700);
+        document.setHtml(style + out);
+        document.documentLayout()->documentSize();
+        QVERIFY2(timer.elapsed() < 5000, qPrintable(QString("%1 ms").arg(timer.elapsed())));
+        QVERIFY(out.count(QChar(0x200B)) >= 70000 / 80 - 1);
+    }
+
+    void sanitizerLeavesBlankRunsOutsideCode()
+    {
+        const QUrl base("https://blog.example.com/");
+        QCOMPARE(Sanitizer::toRichText("<p>a" + QString(200, ' ') + "b</p>", base),
+                 "<p>a" + QString(200, ' ') + "b</p>");
+        QCOMPARE(Sanitizer::toRichText("<pre>a" + QString(79, ' ') + "\n" + QString(79, ' ') + "b</pre>", base),
+                 "<pre>a" + QString(79, ' ') + "\n" + QString(79, ' ') + "b</pre>");
+        QCOMPARE(Sanitizer::toRichText("<pre>a" + QString(200, ' ') + "b</pre>after" + QString(200, ' ') + "c", base)
+                     .count(QChar(0x200B)),
+                 2);
+    }
+
+    // Qt shrinks the column by every indenting block open around the text,
+    // and painting a column a character wide takes time quadratic in the
+    // text, so only so many indent at once; the rest keep their content.
+    void sanitizerLimitsIndentation_data()
+    {
+        QTest::addColumn<QString>("opening");
+        QTest::addColumn<QString>("closing");
+        QTest::newRow("dd") << "<dl><dd>" << "</dd></dl>";
+        QTest::newRow("blockquote") << "<blockquote>" << "</blockquote>";
+        QTest::newRow("ul") << "<ul><li>" << "</li></ul>";
+        QTest::newRow("ol") << "<ol><li>" << "</li></ol>";
+        QTest::newRow("mixed") << "<blockquote><ul><li><dl><dd>" << "</dd></dl></li></ul></blockquote>";
+    }
+
+    void sanitizerLimitsIndentation()
+    {
+        QFETCH(QString, opening);
+        QFETCH(QString, closing);
+        const QUrl base("https://blog.example.com/");
+        const QString words = QString("word ").repeated(40000);
+        const QString out = Sanitizer::toRichText(opening.repeated(32) + words + closing.repeated(32) + "<p>after</p>",
+                                                  base);
+        QVERIFY(out.contains(words.trimmed()));
+        QVERIFY(out.endsWith("<p>after</p>"));
+        int depth = 0, deepest = 0;
+        static const QRegularExpression tag("<(/?)(blockquote|ul|ol|dd)>");
+        for (const auto &match : tag.globalMatch(out)) {
+            depth += match.captured(1).isEmpty() ? 1 : -1;
+            deepest = qMax(deepest, depth);
+        }
+        QCOMPARE(depth, 0);
+        QCOMPARE(deepest, Sanitizer::maxIndentDepth);
+
+        // The slow part is the reader's TextEdit drawing it, not the layout.
+        // The flag outlives the window, and the window is the connection's
+        // context, so a frame signalled as the window goes, from the render
+        // thread or not, never reaches a flag that is gone.
+        bool drawn = false;
+        QQmlEngine engine;
+        QQmlComponent component(&engine);
+        component.setData("import QtQuick\n"
+                          "Window { width: 700; height: 760\n"
+                          " property alias body: body\n"
+                          " TextEdit { id: body; width: 700; readOnly: true; wrapMode: TextEdit.Wrap\n"
+                          "  textFormat: TextEdit.RichText; font.pixelSize: 16 } }\n",
+                          QUrl("qrc:/probe.qml"));
+        std::unique_ptr<QObject> root(component.create());
+        QVERIFY2(root, qPrintable(component.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(window);
+        connect(window, &QQuickWindow::frameSwapped, window, [&drawn] { drawn = true; });
+        window->show();
+        QVERIFY(QTest::qWaitFor([&] { return drawn; }, 5000));
+        QObject *body = root->property("body").value<QObject *>();
+        qint64 elapsed = -1;
+        const auto paint = [&](const QString &text) {
+            drawn = false;
+            elapsed = -1;
+            QElapsedTimer timer;
+            timer.start();
+            body->setProperty("text", text);
+            window->update();
+            if (QTest::qWaitFor([&] { return drawn; }, 60000))
+                elapsed = timer.elapsed();
+        };
+        // The same words with nothing around them, drawn in the same window,
+        // say how fast this machine is, so the bound below holds on a slow
+        // runner as well as here.
+        paint(words);
+        QVERIFY(elapsed >= 0);
+        const qint64 baseline = elapsed;
+        paint(out);
+        QVERIFY(elapsed >= 0);
+        // Eight quotes leave a 60-pixel column, which takes about 12 times as
+        // long to draw as the words alone (0.93 s against 0.08 s here), and
+        // the 32 levels of any row that got through before the limit 150 to
+        // 180 times (13 to 14 s); the other rows take at most a few times as
+        // long as the words. Both grow with the square of the text, so no
+        // input size parts them further, and 40 times leaves room of more
+        // than three times either way. Without a real font, as on a bare CI
+        // image, every character is a wide box, so fewer fit the column and
+        // the eight quotes take about 51 times as long (3.4 s) while the 32
+        // still take about 180; 100 times leaves room of almost two times
+        // either way, which is all that gap allows. The floor keeps a
+        // baseline too short for the timer to measure from making the bound
+        // too tight to meet.
+        const bool realFont = !QFontInfo(QGuiApplication::font()).family().isEmpty();
+        const qint64 maxSlowdown = realFont ? 40 : 100, minBaseline = 50;
+        QVERIFY2(elapsed <= maxSlowdown * qMax(baseline, minBaseline),
+                 qPrintable(QString("%1 ms against %2 ms unindented, at most %3 times allowed")
+                                .arg(elapsed)
+                                .arg(baseline)
+                                .arg(maxSlowdown)));
+    }
+
     void sanitizerOnlyLinksTheWeb_data()
     {
         QTest::addColumn<QString>("href");
@@ -8342,9 +8718,74 @@ private slots:
             deep += "<blockquote>";
         deep += "deep";
         const QString out = Sanitizer::toRichText(deep, base);
-        QCOMPARE(out.count("<blockquote>"), Sanitizer::maxDepth);
-        QCOMPARE(out.count("</blockquote>"), Sanitizer::maxDepth);
+        QCOMPARE(out.count("<blockquote>"), Sanitizer::maxIndentDepth);
+        QCOMPARE(out.count("</blockquote>"), Sanitizer::maxIndentDepth);
         QVERIFY(out.contains("deep"));
+        const QString deepInline = Sanitizer::toRichText(QString("<b>").repeated(1000) + "deep", base);
+        QCOMPARE(deepInline.count("<b>"), Sanitizer::maxDepth);
+        QCOMPARE(deepInline.count("</b>"), Sanitizer::maxDepth);
+    }
+
+    // A term's or description's end tag may be left out, and the next one
+    // ends it, so a long list neither nests nor runs out of depth.
+    void sanitizerEndsDefinitionsLeftOpen()
+    {
+        QString html = "<dl>";
+        for (int i = 0; i < 50; ++i)
+            html += QString("<dt>T%1<dd><a href=https://a.example/%1>D%1</a>").arg(i);
+        const QString out =
+            Sanitizer::toRichText(html + "</dl><dl><dd>x</dd>y</dl>", QUrl("https://blog.example.com/"));
+        QVERIFY2(out.startsWith("<dl><dt>T0</dt><dd><a href=\"https://a.example/0\">D0</a></dd><dt>T1</dt>"),
+                 qPrintable(out));
+        for (int i = 0; i < 50; ++i)
+            QVERIFY2(out.contains(QString("<dd><a href=\"https://a.example/%1\">D%1</a></dd>").arg(i)),
+                     qPrintable(out));
+        int depth = 0, deepest = 0;
+        static const QRegularExpression tag("<(/?)(\\w+)[^>]*>");
+        for (const auto &match : tag.globalMatch(out)) {
+            depth += match.captured(1).isEmpty() ? 1 : -1;
+            deepest = qMax(deepest, depth);
+        }
+        QCOMPARE(depth, 0);
+        QCOMPARE(deepest, 3);
+        QVERIFY2(out.endsWith("</dl><dl><dd>x</dd>y</dl>"), qPrintable(out));
+
+        // What was shown inside a description that was not shown ends with
+        // it, so the next term is not inside that.
+        const QString quotes = QString("<blockquote>").repeated(Sanitizer::maxIndentDepth);
+        QCOMPARE(Sanitizer::toRichText(quotes + "<dl><dd><pre>x<dt>term<dd>desc", QUrl()),
+                 quotes + "<dl><pre>x</pre><dt>term</dt>desc</dl>"
+                     + QString("</blockquote>").repeated(Sanitizer::maxIndentDepth));
+        // A description inside a table in a description ends nothing
+        // outside its cell, and a term in no list ends nothing.
+        QCOMPARE(Sanitizer::toRichText("<dl><dd><table><tr><td>a<dd>b</td><td>c</td></tr></table>", QUrl()),
+                 QString("<dl><dd><table><tr><td>a<dd>b</dd></td><td>c</td></tr></table></dd></dl>"));
+        QCOMPARE(Sanitizer::toRichText("<dt>a<p>b<dt>c</p>d", QUrl()), QString("<dt>a<p>b<dt>c</dt></p>d</dt>"));
+    }
+
+    // A start that was not shown is forgotten with what held it, so its end
+    // tag, left out, swallows no later one.
+    void sanitizerForgetsSkippedStarts()
+    {
+        const QUrl base("https://blog.example.com/");
+        const QString indents = Sanitizer::toRichText(
+            "<ul>" + QString("<blockquote>").repeated(7) + "<blockquote>x</ul><blockquote>q</blockquote>after", base);
+        QVERIFY2(indents.endsWith("</ul><blockquote>q</blockquote>after"), qPrintable(indents));
+        const QString captions = Sanitizer::toRichText(
+            QString("<b>").repeated(Sanitizer::maxDepth) + QString("<figcaption>").repeated(2 * Sanitizer::maxDepth)
+                + QString("</b>").repeated(Sanitizer::maxDepth) + "<figcaption>x</figcaption>y",
+            base);
+        QVERIFY2(captions.endsWith("</b><p><em>x</em></p>y"), qPrintable(captions));
+        // An indenting start dropped for depth, not for indentation, ends
+        // only itself too, not the shown quote and lists around it.
+        for (const int quotes : {Sanitizer::maxIndentDepth, 1}) {
+            const QString opened = QString("<blockquote>").repeated(quotes)
+                                   + QString("<dl>").repeated(Sanitizer::maxDepth - quotes);
+            const QString closed = QString("</dl>").repeated(Sanitizer::maxDepth - quotes)
+                                   + QString("</blockquote>").repeated(quotes);
+            QCOMPARE(Sanitizer::toRichText(opened + "<blockquote>x</blockquote>y" + closed, base),
+                     opened + "xy" + closed);
+        }
     }
 
     void sanitizerStaysFastOnHostileInput_data()
@@ -24206,7 +24647,204 @@ private slots:
         QCOMPARE(feedTags(second), (QStringList{"technology", "news", "later"}));
     }
 
+    // Every rendering fixture (fixtures/rendering, one article each, copying
+    // one platform's markup) goes through the real parser, the sanitizer or
+    // the Markdown path, and the reader, and lays out without a QML warning,
+    // showing text exactly when the parser found some. With
+    // READSTR_RENDER_SHOTS set to a directory, as bin/render-shots sets it,
+    // it also saves each article as the window shows it and at its full
+    // length, and then again with Load remote images on, its images served
+    // from this machine; the window is fixed at its default size, in the
+    // default theme and English, so the shots compare from run to run.
+    void renderFixtures()
+    {
+        const QString shots = qEnvironmentVariable("READSTR_RENDER_SHOTS");
+        if (!shots.isEmpty() && QQuickStyle::name() != "Material")
+            QFAIL("shots are taken in the app's Material style: set QT_QUICK_CONTROLS_STYLE=Material, as "
+                  "bin/render-shots does");
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME", "TZ"});
+        const LanguageGuard language;
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        // The dates shown are the fixtures' own, in the same zone wherever
+        // the shots are taken.
+        qputenv("TZ", "UTC");
+        // Only the shots serve images, from this machine; declared before
+        // the window, so it outlives it.
+        std::optional<FakeHttpServer> server;
+        if (!shots.isEmpty())
+            server.emplace();
+        QHash<QString, QByteArray> served;
+        const QList<RenderingFixture> fixtures =
+            renderingFixtures(server ? server->url("/") : QUrl(), server ? &served : nullptr);
+        QVERIFY2(fixtures.size() >= 30, qPrintable(QString::number(fixtures.size())));
+        for (auto it = served.cbegin(); it != served.cend(); ++it)
+            server->serve(it.key().toUtf8(), it.value(), "image/png");
+        {
+            Store store;
+            QVERIFY(store.open());
+            for (qsizetype i = 0; i < fixtures.size(); ++i) {
+                const RenderingFixture &fixture = fixtures.at(i);
+                const qint64 feed = store.addFeed("https://" + fixture.name + ".fixtures.invalid/feed",
+                                                  fixture.feedTitle.isEmpty() ? fixture.name : fixture.feedTitle);
+                ParsedItem item = fixture.item;
+                // Newest first is fixture order, a minute apart.
+                item.published = QDateTime(QDate(2026, 11, 30), QTime(12, 0), QTimeZone::UTC).addSecs(-60 * i);
+                QCOMPARE(store.saveItems(feed, {item}), 1);
+            }
+        }
+        write(dir.path() + "/language", "en");
+        // No colors.toml there, so the theme is the default one.
+        Theme theme(dir.path() + "/no-theme");
+        QTest::failOnWarning(QRegularExpression("Binding loop|qrc:/|QQuickPixmap"));
+        LoadedWindow loaded(dir.path() + "/language", &theme);
+        QVERIFY(loaded.window);
+        loaded.window->resize(1200, 760);
+        QVERIFY(QTest::qWaitForWindowExposed(loaded.window));
+        Thumbnails::Limits limits = Backend::imageLimits();
+        limits.publicHostsOnly = false;
+        loaded.backend->setImageLimits(limits);
+        QQuickItem *body = loaded.window->findChild<QQuickItem *>("articleBody");
+        QVERIFY(body);
+        QTextDocument *document = body->property("textDocument").value<QQuickTextDocument *>()->textDocument();
+        QVERIFY(shots.isEmpty() || QDir().mkpath(shots));
+
+        const bool font = !QFontInfo(QGuiApplication::font()).family().isEmpty();
+        const auto show = [&](qsizetype i) {
+            const RenderingFixture &fixture = fixtures.at(i);
+            loaded.backend->selectArticle(int(i));
+            return QTest::qWaitFor([&] { return loaded.backend->articleTitle() == fixture.item.title; }, 5000);
+        };
+        const auto shoot = [&](const QString &name) {
+            QVERIFY(loaded.window->grabWindow().save(shots + "/" + name + ".png"));
+            // The whole article, past the window's bottom, on the window's
+            // background, as the reader's column has none of its own.
+            const QSharedPointer<QQuickItemGrabResult> grab = body->parentItem()->grabToImage();
+            QVERIFY(grab);
+            bool ready = false;
+            connect(grab.data(), &QQuickItemGrabResult::ready, this, [&ready] { ready = true; });
+            QVERIFY(QTest::qWaitFor([&] { return ready; }, 5000));
+            QImage full(grab->image().size(), QImage::Format_RGB32);
+            full.fill(QColor(theme.background()));
+            QPainter(&full).drawImage(0, 0, grab->image());
+            QVERIFY(full.save(shots + "/" + name + "-full.png"));
+        };
+
+        for (qsizetype i = 0; i < fixtures.size(); ++i) {
+            const RenderingFixture &fixture = fixtures.at(i);
+            QVERIFY2(show(i), qPrintable(fixture.name));
+            const bool parsed = !fixture.item.content.isEmpty() || !fixture.item.summary.isEmpty();
+            QVERIFY2(QTest::qWaitFor([&] { return document->toPlainText().trimmed().isEmpty() != parsed; }, 5000),
+                     qPrintable(fixture.name));
+            // Nothing runs off the side of the column, where the reader,
+            // which never scrolls sideways, would never show it. Widths mean
+            // nothing without a real font, whose fallback draws every
+            // character as a wide box.
+            QVERIFY2(!font || body->property("contentWidth").toReal() <= body->width() + 1,
+                     qPrintable(QString("%1: %2 of %3")
+                                    .arg(fixture.name)
+                                    .arg(body->property("contentWidth").toReal())
+                                    .arg(body->width())));
+            if (!shots.isEmpty())
+                shoot(QString("%1-%2").arg(i + 1, 2, 10, QChar('0')).arg(fixture.name));
+        }
+        if (shots.isEmpty())
+            return;
+
+        // The same articles with Load remote images on, each once its images
+        // have come in and stopped coming.
+        loaded.backend->settings()->setLoadRemoteImages(true);
+        for (qsizetype i = 0; i < fixtures.size(); ++i) {
+            QVERIFY(show(i));
+            if (!loaded.backend->articleHasImages())
+                continue;
+            const auto shown = [&] { return loaded.backend->articleHtml().count("<img src=\"file:"); };
+            QVERIFY2(QTest::qWaitFor([&] { return shown() > 0; }, 5000), qPrintable(fixtures.at(i).name));
+            for (qsizetype before = -1; before != shown();) {
+                before = shown();
+                QTest::qWait(400);
+            }
+            shoot(QString("%1-%2-images").arg(i + 1, 2, 10, QChar('0')).arg(fixtures.at(i).name));
+        }
+    }
+
 private:
+    // A rendering fixture's article, as the library saves it.
+    struct RenderingFixture {
+        QString name;
+        QString feedTitle;
+        ParsedItem item;
+    };
+
+    // The fixtures under fixtures/rendering, by name: a JSON file holding a
+    // Nostr event is read as NostrSource reads a relay's, any other file by
+    // FeedParser. With an `images` server, every image address in them
+    // points at it instead, and `served` gets an image for each path.
+    static QList<RenderingFixture> renderingFixtures(const QUrl &images = {},
+                                                     QHash<QString, QByteArray> *served = nullptr)
+    {
+        QList<RenderingFixture> fixtures;
+        const QDir directory(QFINDTESTDATA("fixtures/rendering"));
+        static const QRegularExpression image(
+            "https?://([A-Za-z0-9.-]+)(/[^\\s\"'<>(),]*?\\.(?:png|jpe?g|gif|webp|avif))(?=[\\s\"'<>(),?&]|$)");
+        for (const QFileInfo &file : directory.entryInfoList({"*.xml", "*.atom", "*.json"}, QDir::Files, QDir::Name)) {
+            QByteArray data = fixtureAt(file.absoluteFilePath());
+            if (images.isValid()) {
+                const QString text = QString::fromUtf8(data);
+                QString rewritten;
+                qsizetype last = 0;
+                for (auto match = image.globalMatch(text); match.hasNext();) {
+                    const QRegularExpressionMatch found = match.next();
+                    const QString path = "/" + found.captured(1) + found.captured(2);
+                    if (!served->contains(path))
+                        served->insert(path, servedImage(path));
+                    rewritten += QStringView(text).mid(last, found.capturedStart() - last).toString()
+                                 + images.resolved(QUrl(path.mid(1))).toString();
+                    last = found.capturedEnd();
+                }
+                data = (rewritten + QStringView(text).mid(last).toString()).toUtf8();
+            }
+            RenderingFixture fixture;
+            fixture.name = file.completeBaseName();
+            const QJsonObject object = QJsonDocument::fromJson(data).object();
+            if (object.contains("kind")) {
+                const auto event = NostrEvent::fromJson(object);
+                if (!event)
+                    qFatal("%s is no Nostr event", qPrintable(file.fileName()));
+                const QList<ParsedItem> items = NostrSource::longForm({*event}, "Rope Desk");
+                if (items.size() != 1)
+                    qFatal("%s is no long-form article", qPrintable(file.fileName()));
+                fixture.feedTitle = "Rope Desk";
+                fixture.item = items.first();
+            } else {
+                QString error;
+                const auto feed =
+                    FeedParser::parse(data, QUrl("https://" + fixture.name + ".fixtures.invalid/feed"), &error);
+                if (!feed || feed->items.size() != 1)
+                    qFatal("%s holds no single article: %s", qPrintable(file.fileName()), qPrintable(error));
+                fixture.feedTitle = feed->title;
+                fixture.item = feed->items.first();
+            }
+            fixtures << fixture;
+        }
+        return fixtures;
+    }
+
+    // A landscape picture for an image the shots serve, its colours from its
+    // path so each image reads as a different one.
+    static QByteArray servedImage(const QString &path)
+    {
+        QImage picture(1200, 675, QImage::Format_RGB32);
+        picture.fill(QColor::fromHsv(int(qHash(path, 0) % 360), 90, 170));
+        QPainter painter(&picture);
+        painter.fillRect(picture.rect().adjusted(40, 40, -40, -40), QColor::fromHsv(int(qHash(path, 1) % 360), 60, 210));
+        painter.end();
+        QByteArray data;
+        QBuffer buffer(&data);
+        buffer.open(QIODevice::WriteOnly);
+        picture.save(&buffer, "PNG");
+        return data;
+    }
 
     // The source files, desktop/src/*.cpp and *.qml, found by name, so a new
     // file is scanned without being listed here.

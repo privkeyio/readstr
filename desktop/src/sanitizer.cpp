@@ -1,6 +1,7 @@
 #include "sanitizer.h"
 
 #include <QCoreApplication>
+#include <QHash>
 #include <QRegularExpression>
 #include <QSet>
 #include <algorithm>
@@ -18,27 +19,36 @@ bool isDirectionOverride(QChar character) {
 }
 
 // Each of these is emitted as a bare tag (a keeps its checked href).
-const QSet<QString> kept{"p",   "h1",   "h2", "h3", "h4",     "h5", "h6", "ul",    "ol", "li", "blockquote",
-                         "pre", "code", "em", "i",  "strong", "b",  "s",  "a", "table", "tr", "td", "th"};
+const QSet<QString> kept{"p", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "blockquote", "pre",
+                         "code", "em", "i", "strong", "b", "s", "sup", "sub", "a", "table", "tr", "td", "th",
+                         "dl", "dt", "dd"};
+// Tags Qt does not know, spelled as the kept tag that shows them the way a
+// browser does: struck through, or in the code font.
+const QHash<QString, QString> aliases{
+    {"del", "s"}, {"strike", "s"}, {"tt", "code"}, {"kbd", "code"}, {"samp", "code"}};
 // HTML's void elements: they never have content or an end tag.
 const QSet<QString> voids{"area", "base", "br",   "col",   "embed", "hr",     "img", "input",
                           "link", "meta", "param", "source", "track", "wbr", "keygen"};
 // Raw text: nothing inside is markup, up to the matching end tag, and all of
-// it goes.
+// it goes. An iframe leaves a link to what it embeds.
 const QSet<QString> rawDropped{"script", "style", "iframe", "noscript", "noembed", "noframes", "textarea", "title",
                                "xmp"};
-// Ordinary markup whose content goes with it.
-const QSet<QString> droppedWithContent{"object", "form", "svg", "math", "template", "select", "button", "audio",
-                                       "video",  "canvas", "map", "head", "applet", "frameset", "dialog"};
+// Ordinary markup whose content goes with it. A video's or audio's content
+// is what a browser shows when it cannot play it, as the window cannot, so
+// it stays. (A ruby's fallback parentheses, rp, go too, but the Writer drops
+// them, as their end tag may be left out.)
+const QSet<QString> droppedWithContent{"object", "form", "svg", "math", "template", "select", "button",
+                                       "canvas", "map", "head", "applet", "frameset", "dialog"};
 // Blocks Qt does not get: their text stays, on a line of its own.
-const QSet<QString> separating{"div",  "section", "article", "header", "footer",  "figure", "figcaption",
-                               "main", "aside",   "nav",     "address", "details", "summary", "dl",
-                               "dt",   "dd",      "center",  "caption", "hgroup",  "body",   "html"};
+const QSet<QString> separating{"div", "section", "article", "header", "footer", "figure", "main", "aside",
+                               "nav", "address", "details", "center", "caption", "hgroup", "body", "html"};
 
 // Kept, but only one level deep and within the caps below.
 const QSet<QString> tableParts{"table", "tr", "td", "th"};
 // Kept tags that do not start a block of their own.
-const QSet<QString> inlines{"a", "code", "em", "i", "strong", "b", "s"};
+const QSet<QString> inlines{"a", "code", "em", "i", "strong", "b", "s", "sup", "sub"};
+// Kept tags Qt indents, at most Sanitizer::maxIndentDepth of them at once.
+const QSet<QString> indenting{"blockquote", "ul", "ol", "dd"};
 
 constexpr qsizetype maxAltLength = 200;
 // Qt lays out a table inside a table in time exponential in the depth (21
@@ -92,7 +102,7 @@ struct Tag {
     QString name;
     bool end = false;
     bool selfClosing = false;
-    QString href, src, dataSrc, srcset, dataSrcset, alt, style;
+    QString href, src, dataSrc, srcset, dataSrcset, alt, style, title;
 };
 
 Tag named(const QString &name) {
@@ -137,6 +147,22 @@ QtStyle readQtStyle(const QString &style) {
     // Qt indents a quote by 40 pixels a level on the left and 40 on the right.
     read.quote = left >= 40 && right >= 40;
     return read;
+}
+
+// An image's or embed's description as its label shows it: on one line,
+// without direction overrides, and cut short past maxAltLength.
+QString shortDescription(QString text) {
+    text.replace(QChar(0), QChar(0xFFFD));
+    text.removeIf(isDirectionOverride);
+    text = text.simplified();
+    if (text.size() > maxAltLength) {
+        text.truncate(maxAltLength);
+        // Never half of a surrogate pair.
+        if (text.back().isHighSurrogate())
+            text.chop(1);
+        text += QChar(0x2026);
+    }
+    return text;
 }
 
 // The candidate of a srcset nearest Sanitizer::imageWidth: by width
@@ -237,7 +263,7 @@ public:
         : m_base(base), m_qtStyles(qtStyles), m_imageLabels(imageLabels), m_images(images) {}
 
     void text(QStringView raw) {
-        if (raw.isEmpty())
+        if (raw.isEmpty() || m_inRp)
             return;
         QString decoded = FeedParser::decodeEntities(raw.toString());
         decoded.replace(QChar(0), QChar(0xFFFD));
@@ -250,10 +276,20 @@ public:
                 m_boundary = false;
                 break;
             }
+        // The reader wraps a pre's text, blanks and all, and Qt's line
+        // layout never finishes on 65,536 blanks in a row there, so a long
+        // run of them breaks too. Elsewhere Qt collapses them.
+        const bool code = m_open.contains(QLatin1String("pre"));
         QString broken;
         broken.reserve(decoded.size());
         for (qsizetype k = 0; k < decoded.size(); ++k) {
             const QChar character = decoded.at(k);
+            const bool blank = code && breaksLines(character) && character != '\n';
+            if (blank && m_blankRun >= maxRunLength) {
+                broken += QChar(0x200B);
+                m_blankRun = 0;
+            }
+            m_blankRun = blank ? m_blankRun + 1 : 0;
             // Once the run is long enough the space goes before the next
             // character that starts a cluster of its own, never inside one
             // unless the run is far too long, and never inside a surrogate
@@ -290,13 +326,27 @@ public:
     void start(const Tag &tag) {
         const QString &name = tag.name;
         if (name == QLatin1String("br")) {
+            endRuby();
             m_out += QLatin1String("<br>");
             boundary();
         } else if (name == QLatin1String("hr")) {
+            endRuby();
             m_out += QLatin1String("<hr>");
             boundary();
         } else if (name == QLatin1String("img")) {
             image(tag);
+        } else if (name == QLatin1String("iframe")) {
+            embed(tag);
+        } else if (name == QLatin1String("figcaption") || name == QLatin1String("summary")) {
+            startCaption(name);
+        } else if (name == QLatin1String("rt")) {
+            endAnnotation();
+            m_inRp = false;
+            text(u"(");
+            m_inRt = true;
+        } else if (name == QLatin1String("rp")) {
+            endAnnotation();
+            m_inRp = true;
         } else if (m_qtStyles && name == QLatin1String("span")) {
             startSpan(tag);
         } else if (m_qtStyles && name == QLatin1String("p") && readQtStyle(tag.style).quote) {
@@ -308,6 +358,8 @@ public:
         } else if (separating.contains(name)) {
             separate();
         } else if (kept.contains(name)) {
+            if (name == QLatin1String("dt") || name == QLatin1String("dd"))
+                endDefinition();
             open(tag);
         }
     }
@@ -315,6 +367,7 @@ public:
     void end(const QString &name) {
         if (name == QLatin1String("br")) {
             // Browsers read a stray </br> as <br>.
+            endRuby();
             m_out += QLatin1String("<br>");
             boundary();
         } else if (!m_flatOpen.isEmpty() && tableParts.contains(name)) {
@@ -329,19 +382,28 @@ public:
                 m_flatOpen.clear();
                 close(name);
             }
+        } else if (name == QLatin1String("figcaption") || name == QLatin1String("summary")) {
+            endCaption(name);
+        } else if (name == QLatin1String("rt")) {
+            endAnnotation();
+        } else if (name == QLatin1String("rp")) {
+            m_inRp = false;
+        } else if (name == QLatin1String("ruby")) {
+            endRuby();
         } else if (m_qtStyles && name == QLatin1String("span")) {
             endSpan();
         } else if (m_qtStyles && m_quoting && name == QLatin1String("p")) {
             m_quoting = false;
-            close(QStringLiteral("blockquote"));
+            closeKept(QStringLiteral("blockquote"));
         } else if (separating.contains(name)) {
             separate();
         } else if (kept.contains(name)) {
-            close(name);
+            closeKept(name);
         }
     }
 
     QString finish() {
+        endAnnotation();
         while (!m_open.isEmpty())
             m_out += QLatin1String("</") + m_open.takeLast() + '>';
         return m_out;
@@ -351,9 +413,128 @@ private:
     void boundary() {
         m_boundary = true;
         m_run = 0;
+        m_blankRun = 0;
+    }
+
+    // A caption's or summary's paragraph, remembered by where it opened so
+    // its end closes that and nothing of the author's around it.
+    void startCaption(const QString &name) {
+        const qsizetype at = m_open.size();
+        // A caption reads as one, in italics, and a summary, which no click
+        // opens here, as the heading of what it would show.
+        open(named(QStringLiteral("p")));
+        open(named(QLatin1String(name == QLatin1String("figcaption") ? "em" : "strong")));
+        // Each recorded caption holds its own place in m_open, so there are
+        // never more of them than maxDepth.
+        if (m_open.size() > at)
+            m_captions.append({name, at});
+        else
+            skip(name);
+    }
+
+    void endCaption(const QString &name) {
+        qsizetype k = m_captions.size() - 1;
+        while (k >= 0 && m_captions.at(k).name != name)
+            --k;
+        const qsizetype shown = k >= 0 ? m_captions.at(k).at : -1;
+        const qsizetype skipped = takeSkipped(name, shown);
+        if (skipped >= 0) {
+            // A caption is a block, so its end ends a ruby inside it even
+            // when nothing of it is open to close.
+            endRuby();
+            closeFrom(skipped);
+        } else if (k >= 0) {
+            m_captions.resize(k);
+            closeFrom(shown);
+        }
+    }
+
+    // A start that was not shown, an indenting block past maxIndentDepth or
+    // maxDepth or a caption past maxDepth, remembered by where in m_open it
+    // would be, so its end ends it and nothing of the author's around it,
+    // and so it is forgotten once whatever held it closes.
+    void skip(const QString &name) {
+        const qsizetype at = m_open.size();
+        // Repeats at one place are counted, which keeps the list no longer
+        // than a few entries for each place in m_open.
+        for (qsizetype k = m_skipped.size() - 1; k >= 0 && m_skipped.at(k).at == at; --k) {
+            if (m_skipped.at(k).name == name) {
+                ++m_skipped[k].count;
+                return;
+            }
+        }
+        m_skipped.append({name, at, 1});
+    }
+
+    // Where the innermost skipped `name` would be in m_open, using up one of
+    // its ends, or -1 when there is none or the shown one at `shown` is
+    // inside it.
+    qsizetype takeSkipped(const QString &name, qsizetype shown) {
+        for (qsizetype k = m_skipped.size() - 1; k >= 0; --k) {
+            if (m_skipped.at(k).name != name)
+                continue;
+            const qsizetype at = m_skipped.at(k).at;
+            if (at <= shown)
+                return -1;
+            if (--m_skipped[k].count == 0)
+                m_skipped.removeAt(k);
+            return at;
+        }
+        return -1;
+    }
+
+    // A dt's or dd's end tag may be left out: the next term or description
+    // in the same list ends it, shown or skipped, as in a browser. As in a
+    // browser, it ends nothing outside the innermost table part, list item,
+    // quote or list in that list, and a term or description in no list
+    // ends nothing.
+    void endDefinition() {
+        qsizetype scope = m_open.lastIndexOf(QLatin1String("dl"));
+        if (scope < 0)
+            return;
+        for (qsizetype k = m_open.size() - 1; k > scope; --k) {
+            const QString &name = m_open.at(k);
+            if (name != QLatin1String("dd")
+                && (tableParts.contains(name) || name == QLatin1String("li") || indenting.contains(name))) {
+                scope = k;
+                break;
+            }
+        }
+        for (qsizetype k = scope + 1; k < m_open.size(); ++k) {
+            if (m_open.at(k) == QLatin1String("dt") || m_open.at(k) == QLatin1String("dd")) {
+                closeFrom(k);
+                break;
+            }
+        }
+        // What was shown inside a skipped description ends with it. The
+        // list is in the order of m_open, so the first one is the lowest.
+        const auto skippedDescription = [scope](const Skipped &skipped) {
+            return skipped.at > scope && skipped.name == QLatin1String("dd");
+        };
+        const auto lowest = std::find_if(m_skipped.cbegin(), m_skipped.cend(), skippedDescription);
+        if (lowest != m_skipped.cend() && lowest->at <= m_open.size())
+            closeFrom(lowest->at);
+        m_skipped.removeIf(skippedDescription);
+    }
+
+    // A ruby's annotation and fallback end with the block they are in, as
+    // their end tags may be left out, so neither runs on into the next one.
+    void endRuby() {
+        endAnnotation();
+        m_inRp = false;
+    }
+
+    // An rt's end tag may be left out: the next annotation, fallback, or
+    // the ruby's end ends it, and a stray one is nothing.
+    void endAnnotation() {
+        if (!m_inRt)
+            return;
+        m_inRt = false;
+        text(u")");
     }
 
     void separate() {
+        endRuby();
         if (m_boundary)
             return;
         m_out += QLatin1String("<br>");
@@ -417,20 +598,56 @@ private:
                 return;
             opening = QLatin1String("<a href=\"") + url.toHtmlEscaped() + QLatin1String("\">");
         }
-        if (m_open.size() >= Sanitizer::maxDepth)
+        if (!inlines.contains(tag.name))
+            endRuby();
+        if (m_open.size() >= Sanitizer::maxDepth) {
+            // An indenting block's end goes through closeKept, which would
+            // otherwise close a shown block of the same name further out.
+            if (indenting.contains(tag.name))
+                skip(tag.name);
             return;
+        }
+        if (indenting.contains(tag.name)
+            && std::count_if(m_open.cbegin(), m_open.cend(),
+                             [](const QString &open) { return indenting.contains(open); })
+                   >= Sanitizer::maxIndentDepth) {
+            skip(tag.name);
+            return;
+        }
         m_open << tag.name;
         m_out += opening;
         if (!inlines.contains(tag.name))
             boundary();
     }
 
+    // A kept tag's end. When its start was one of the indenting blocks past
+    // either limit, it ends only what was opened inside that block.
+    void closeKept(const QString &name) {
+        const qsizetype skipped = takeSkipped(name, m_open.lastIndexOf(name));
+        if (skipped >= 0) {
+            // Every skipped start is a block, so its end ends a ruby inside
+            // it even when nothing of it is open to close.
+            endRuby();
+            closeFrom(skipped);
+        } else
+            close(name);
+    }
+
     void close(const QString &name) {
         const qsizetype at = m_open.lastIndexOf(name);
-        if (at < 0)
-            return;
+        if (at >= 0)
+            closeFrom(at);
+    }
+
+    void closeFrom(qsizetype at) {
         // Only the end of a block is a boundary: after "a<em>b</em>" a block
         // that Qt does not get still needs its separator.
+        for (qsizetype k = at; k < m_open.size(); ++k) {
+            if (!inlines.contains(m_open.at(k))) {
+                endRuby();
+                break;
+            }
+        }
         bool block = false;
         while (m_open.size() > at) {
             const QString closed = m_open.takeLast();
@@ -441,6 +658,16 @@ private:
             boundary();
         if (!m_open.contains(QLatin1String("table")))
             m_flatOpen.clear();
+        forgetClosed();
+    }
+
+    void forgetClosed() {
+        if (!m_captions.isEmpty())
+            m_captions.removeIf([this](const Caption &caption) { return caption.at >= m_open.size(); });
+        // The list is in the order of m_open, so what was skipped inside the
+        // closed tags is at its end.
+        while (!m_skipped.isEmpty() && m_skipped.back().at > m_open.size())
+            m_skipped.removeLast();
     }
 
     // The tags a span's style stands for, opened in a fixed order and
@@ -473,6 +700,7 @@ private:
         const qsizetype start = m_spans.takeLast();
         while (m_open.size() > start)
             m_out += QLatin1String("</") + m_open.takeLast() + '>';
+        forgetClosed();
     }
 
     // The checked, encoded address for a link or image, or empty.
@@ -525,11 +753,7 @@ private:
                 m_boundary = false;
             return;
         }
-        QString alt = tag.alt;
-        alt.removeIf(isDirectionOverride);
-        alt = alt.simplified();
-        if (alt.size() > maxAltLength)
-            alt = alt.left(maxAltLength) + QChar(0x2026);
+        const QString alt = shortDescription(tag.alt);
         QString label;
         if (!m_imageLabels)
             label = alt;
@@ -537,10 +761,37 @@ private:
             label = QCoreApplication::translate("Sanitizer", "[image]");
         else
             label = QCoreApplication::translate("Sanitizer", "[image: %1]").arg(alt);
+        labelledLink(url, label);
+    }
+
+    // An embedded page, a video player mostly, is not shown, but where it
+    // goes is: a link to it, labelled with its title and its host. Its
+    // source is a lazy loader's data-src, else its src.
+    void embed(const Tag &tag) {
+        const QString lazy = linkTarget(tag.dataSrc);
+        const QString url = lazy.isEmpty() ? linkTarget(tag.src) : lazy;
+        if (url.isEmpty())
+            return;
+        QString label = shortDescription(tag.title);
+        if (m_imageLabels) {
+            // The host is always there, as the address spells it, so
+            // neither a title nor a lookalike in another script passes for
+            // a familiar one; and the title has no brackets, so it cannot
+            // fake a label of its own.
+            const QString host = QUrl(url).host(QUrl::FullyEncoded);
+            const QString title = shortDescription(QString(tag.title).remove('[').remove(']'));
+            label = title.isEmpty() ? QCoreApplication::translate("Sanitizer", "[embed: %1]").arg(host)
+                                    : QCoreApplication::translate("Sanitizer", "[embed: %1 (%2)]").arg(title, host);
+        }
+        labelledLink(url, label);
+    }
+
+    void labelledLink(const QString &url, const QString &label) {
         if (label.isEmpty())
             return;
         // The description alone has no brackets to part it from the words
-        // around it, which a link holding the image would run into it.
+        // around it, which a link holding the image or embed would run into
+        // it.
         const QString padding = m_imageLabels ? QString() : QStringLiteral(" ");
         // Inside a link the label is part of that link already.
         if (m_open.contains(QLatin1String("a")))
@@ -559,6 +810,24 @@ private:
     bool m_quoting = false;
     QList<qsizetype> m_spans;
     int m_spanOverflow = 0;
+    // Open captions and summaries: where each one's paragraph is in m_open.
+    struct Caption {
+        QString name;
+        qsizetype at = 0;
+    };
+    QList<Caption> m_captions;
+    // Starts that were not shown and whose ends are still to come, by name
+    // and where in m_open each would be, with how many there are of each.
+    struct Skipped {
+        QString name;
+        qsizetype at = 0;
+        int count = 0;
+    };
+    QList<Skipped> m_skipped;
+    // Inside an rt, whose closing parenthesis is still to come, and inside
+    // an rp, whose text goes.
+    bool m_inRt = false;
+    bool m_inRp = false;
     QString m_out;
     QStringList m_open;
     bool m_boundary = true;
@@ -566,6 +835,8 @@ private:
     // Characters since the last line break opportunity, and the last one.
     int m_run = 0;
     QChar m_last;
+    // Blanks in a row inside a pre.
+    int m_blankRun = 0;
     // The table parts opened inside the open table, which are shown flat;
     // rows of the open table, and cells of its open row.
     QStringList m_flatOpen;
@@ -634,6 +905,7 @@ qsizetype readTag(const QString &html, qsizetype i, Tag &tag) {
                           : name == QLatin1String("style")       ? 16
                           : name == QLatin1String("srcset")      ? 32
                           : name == QLatin1String("data-srcset") ? 64
+                          : name == QLatin1String("title")       ? 128
                                                                  : 0;
         if (which && !(seen & which)) {
             seen |= which;
@@ -644,7 +916,8 @@ qsizetype readTag(const QString &html, qsizetype i, Tag &tag) {
              : which == 8  ? tag.alt
              : which == 16 ? tag.style
              : which == 32 ? tag.srcset
-                           : tag.dataSrcset) = decoded;
+             : which == 64 ? tag.dataSrcset
+                           : tag.title) = decoded;
         }
     }
     return -1;
@@ -782,11 +1055,15 @@ QString toRichText(const QString &input, const QUrl &base, const Options &option
                 i = textStart = rawTextEnd(html, i, tag.name);
             continue;
         }
+        tag.name = aliases.value(tag.name, tag.name);
         if (tag.end) {
             writer.end(tag.name);
             continue;
         }
         if (rawDropped.contains(tag.name)) {
+            // An iframe's link stays, though what it holds goes.
+            if (tag.name == QLatin1String("iframe"))
+                writer.start(tag);
             i = textStart = rawTextEnd(html, i, tag.name);
             continue;
         }

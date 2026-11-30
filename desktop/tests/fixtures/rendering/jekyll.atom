@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Synthetic rendering fixture, 2026-11-30: copies the markup structure of a
+     Jekyll site's jekyll-feed Atom (kramdown output: Rouge highlighting with
+     class spans, a definition list, abbr, kramdown footnotes). All content is
+     made up. -->
+<feed xmlns="http://www.w3.org/2005/Atom">
+<generator uri="https://jekyllrb.com/" version="4.3.3">Jekyll</generator>
+<link href="https://notebook.example.io/feed.xml" rel="self" type="application/atom+xml"/>
+<link href="https://notebook.example.io/" rel="alternate" type="text/html"/>
+<updated>2026-11-30T04:30:00+00:00</updated>
+<id>https://notebook.example.io/feed.xml</id>
+<title type="html">Lab Notebook</title>
+<entry>
+<title type="html">Measuring a pendulum with Ruby</title>
+<link href="https://notebook.example.io/2026/11/30/pendulum.html" rel="alternate" type="text/html" title="Measuring a pendulum with Ruby"/>
+<published>2026-11-30T04:30:00+00:00</published>
+<updated>2026-11-30T04:30:00+00:00</updated>
+<id>https://notebook.example.io/2026/11/30/pendulum</id>
+<content type="html" xml:base="https://notebook.example.io/2026/11/30/pendulum.html">&lt;p&gt;The period of a simple pendulum depends only on its length&lt;sup id=&quot;fnref:g&quot; role=&quot;doc-noteref&quot;&gt;&lt;a href=&quot;#fn:g&quot; class=&quot;footnote&quot; rel=&quot;footnote&quot;&gt;1&lt;/a&gt;&lt;/sup&gt;.&lt;/p&gt;
+
+&lt;div class=&quot;language-ruby highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;&lt;span class=&quot;k&quot;&gt;def&lt;/span&gt; &lt;span class=&quot;nf&quot;&gt;period&lt;/span&gt;&lt;span class=&quot;p&quot;&gt;(&lt;/span&gt;&lt;span class=&quot;n&quot;&gt;length&lt;/span&gt;&lt;span class=&quot;p&quot;&gt;)&lt;/span&gt;
+  &lt;span class=&quot;mi&quot;&gt;2&lt;/span&gt; &lt;span class=&quot;o&quot;&gt;*&lt;/span&gt; &lt;span class=&quot;no&quot;&gt;Math&lt;/span&gt;&lt;span class=&quot;o&quot;&gt;::&lt;/span&gt;&lt;span class=&quot;no&quot;&gt;PI&lt;/span&gt; &lt;span class=&quot;o&quot;&gt;*&lt;/span&gt; &lt;span class=&quot;no&quot;&gt;Math&lt;/span&gt;&lt;span class=&quot;p&quot;&gt;.&lt;/span&gt;&lt;span class=&quot;nf&quot;&gt;sqrt&lt;/span&gt;&lt;span class=&quot;p&quot;&gt;(&lt;/span&gt;&lt;span class=&quot;n&quot;&gt;length&lt;/span&gt; &lt;span class=&quot;o&quot;&gt;/&lt;/span&gt; &lt;span class=&quot;mf&quot;&gt;9.81&lt;/span&gt;&lt;span class=&quot;p&quot;&gt;)&lt;/span&gt;
+&lt;span class=&quot;k&quot;&gt;end&lt;/span&gt;
+&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
+
+&lt;dl&gt;
+  &lt;dt&gt;Period&lt;/dt&gt;
+  &lt;dd&gt;The time for one full swing, there and back.&lt;/dd&gt;
+  &lt;dt&gt;Amplitude&lt;/dt&gt;
+  &lt;dd&gt;How far it swings; small angles keep the formula honest.&lt;/dd&gt;
+&lt;/dl&gt;
+
+&lt;p&gt;Written in &lt;abbr title=&quot;Ruby&quot;&gt;rb&lt;/abbr&gt;, run on a laptop.&lt;/p&gt;
+
+&lt;div class=&quot;footnotes&quot; role=&quot;doc-endnotes&quot;&gt;
+  &lt;ol&gt;
+    &lt;li id=&quot;fn:g&quot;&gt;
+      &lt;p&gt;And on gravity, which is hard to change. &lt;a href=&quot;#fnref:g&quot; class=&quot;reversefootnote&quot; role=&quot;doc-backlink&quot;&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
+    &lt;/li&gt;
+  &lt;/ol&gt;
+&lt;/div&gt;
+</content>
+<author><name>Lab Notebook</name></author>
+<summary type="html">The period of a simple pendulum depends only on its length.</summary>
+</entry>
+</feed>

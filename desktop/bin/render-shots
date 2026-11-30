@@ -1,0 +1,25 @@
+#!/bin/sh
+# Saves a PNG of every rendering fixture (tests/fixtures/rendering) as the
+# reader shows it, through the real parser, sanitizer, and window, offscreen,
+# in a temporary library, the default theme, English, and the window's
+# default size. Usage: bin/render-shots OUTPUT_DIR
+set -eu
+
+if [ $# -ne 1 ]; then
+    echo "usage: $0 OUTPUT_DIR" >&2
+    exit 2
+fi
+mkdir -p -- "$1"
+OUT="$(CDPATH= cd -- "$1" && pwd)"
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+mkdir -p "$ROOT/build/tests"
+cd "$ROOT/build/tests"
+
+qmake6 "$ROOT/tests/readstr_tests.pro"
+make -j"$(nproc)"
+# Omarchy's own theme and locale stay out of the shots.
+env -u OMARCHY_PATH QT_QPA_PLATFORM=offscreen QT_QUICK_CONTROLS_STYLE=Material READSTR_RENDER_SHOTS="$OUT" \
+    ./readstr_tests renderFixtures
+
+echo "Saved the shots in $OUT"

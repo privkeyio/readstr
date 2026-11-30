@@ -218,7 +218,10 @@ Rectangle {
                 selectedTextColor: theme.foreground
                 font.pixelSize: 16
                 // The style is ours; the markup after it is the sanitizer's.
+                // Code wraps, as the reader has no sideways scrolling and a
+                // long line would otherwise run off the column and be lost.
                 text: "<style>a { color: " + theme.accent + "; } pre, code { font-family: monospace; }"
+                      + " pre { white-space: pre-wrap; }"
                       + " th, td { padding: 4px 16px 4px 0; } th { text-align: left; }</style>"
                       + backend.articleHtml
                 onTextChanged: backend.orientParagraphs(textDocument)

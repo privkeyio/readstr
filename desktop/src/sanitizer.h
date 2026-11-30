@@ -7,11 +7,15 @@
 
 // Turns a feed's untrusted HTML into the small subset of HTML that Qt's rich
 // text shows, and nothing else: p, br, h1-h6, ul, ol, li, blockquote, pre,
-// code, em, i, strong, b, s, a (href only, http and https only, made absolute
-// against the article's URL), table, tr, td, th, and hr. Script, style,
-// iframe, object, embed, form, svg, math, and the like go with everything in
-// them; any other tag goes but keeps its text; every attribute but a's href
-// goes, so no style, class, or event handler survives.
+// code, em, i, strong, b, s, sup, sub, a (href only, http and https only,
+// made absolute against the article's URL), table, tr, td, th, dl, dt, dd,
+// and hr. Script, style, object, embed, form, svg, math, and the like go with
+// everything in them; an iframe goes too but leaves a link to its http(s)
+// source, "[embed: title (host)]"; any other tag goes but keeps its text; every
+// attribute but a's href goes, so no style, class, or event handler survives.
+// A few tags Qt lacks are spelled as the nearest one it has: del and strike
+// as s, kbd, samp, and tt as code, a figcaption as an italic paragraph, a
+// summary as a bold one, and a ruby annotation as its text in parentheses.
 //
 // It never emits a remote <img>: Qt's rich text fetches image sources over
 // the network as it lays the text out, which would let any feed track who
@@ -24,8 +28,9 @@
 //
 // Qt's layout, not just this pass, must stay fast on hostile markup: tables
 // never nest (an inner one is shown flat) and keep at most 1000 rows of 32
-// cells, links longer than 8 KiB are dropped, and text gets a zero-width
-// space after 80 characters without a break opportunity.
+// cells, at most maxIndentDepth blocks indent at once, links longer than
+// 8 KiB are dropped, and text gets a zero-width space after 80 characters
+// without a break opportunity, and in a pre after 80 blanks in a row.
 //
 // One pass over the input, with a bounded nesting stack, so hostile markup
 // stays linear. Input past maxInputLength is cut off first, and output stops
@@ -34,6 +39,12 @@ namespace Sanitizer {
 inline constexpr qsizetype maxInputLength = 512 * 1024;
 inline constexpr qsizetype maxOutputLength = 1024 * 1024;
 inline constexpr int maxDepth = 64;
+// Qt narrows the column by every indenting block (blockquote, ul, ol, dd)
+// around the text, and once it is a character or two wide, painting takes
+// time quadratic in the text (24 levels of dd over 48K characters took most
+// of a second, 32 over 480K never finished). Past this many, an indenting
+// block's content stays but the block does not.
+inline constexpr int maxIndentDepth = 8;
 // The width an image is fetched for: the reader's widest column at twice
 // the pixels.
 inline constexpr int imageWidth = 1600;

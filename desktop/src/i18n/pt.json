@@ -107,6 +107,8 @@
     "many": "%Ln de feeds exportados para %1",
     "other": "%Ln feeds exportados para %1"
   },
+  "[embed: %1 (%2)]": "[incorporado: %1 (%2)]",
+  "[embed: %1]": "[incorporado: %1]",
   "[image]": "[imagem]",
   "[image: %1]": "[imagem: %1]",
   "OPML files": "Ficheiros OPML",

@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Synthetic rendering fixture, 2026-11-30: copies the markup structure of a
+     GitHub releases Atom feed (markdown-heading wrappers with an svg anchor,
+     commit and pull request links, a "Full Changelog" compare link, and a
+     task list). All content is made up. -->
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/" xml:lang="en-US">
+  <id>tag:github.example,2008:https://github.example/sample-org/tinyzip/releases</id>
+  <link type="text/html" rel="alternate" href="https://github.example/sample-org/tinyzip/releases"/>
+  <link type="application/atom+xml" rel="self" href="https://github.example/sample-org/tinyzip/releases.atom"/>
+  <title>Release notes from tinyzip</title>
+  <updated>2026-11-30T04:00:00Z</updated>
+  <entry>
+    <id>tag:github.example,2008:Repository/1234567/v2.4.0</id>
+    <updated>2026-11-30T04:00:00Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.example/sample-org/tinyzip/releases/tag/v2.4.0"/>
+    <title>v2.4.0</title>
+    <content type="html">&lt;div class=&quot;markdown-heading&quot;&gt;&lt;h2 class=&quot;heading-element&quot;&gt;What&#39;s Changed&lt;/h2&gt;&lt;a id=&quot;user-content-whats-changed&quot; class=&quot;anchor&quot; aria-label=&quot;Permalink: What&#39;s Changed&quot; href=&quot;#whats-changed&quot;&gt;&lt;svg class=&quot;octicon octicon-link&quot; viewBox=&quot;0 0 16 16&quot; version=&quot;1.1&quot; width=&quot;16&quot; height=&quot;16&quot; aria-hidden=&quot;true&quot;&gt;&lt;path d=&quot;m7.775 3.275 1.25-1.25&quot;&gt;&lt;/path&gt;&lt;/svg&gt;&lt;/a&gt;&lt;/div&gt;
+&lt;ul&gt;
+&lt;li&gt;Faster &lt;code class=&quot;notranslate&quot;&gt;--level 9&lt;/code&gt; on small files by &lt;a class=&quot;user-mention notranslate&quot; data-hovercard-type=&quot;user&quot; href=&quot;https://github.example/contributor-a&quot;&gt;@contributor-a&lt;/a&gt; in &lt;a class=&quot;issue-link js-issue-link&quot; data-error-text=&quot;Failed to load title&quot; data-id=&quot;99&quot; data-permission-text=&quot;Title is private&quot; data-url=&quot;https://github.example/sample-org/tinyzip/issues/412&quot; data-hovercard-type=&quot;pull_request&quot; href=&quot;https://github.example/sample-org/tinyzip/pull/412&quot;&gt;#412&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;Fix a crash on empty archives (&lt;a class=&quot;commit-link&quot; href=&quot;https://github.example/sample-org/tinyzip/commit/0a1b2c3d4e5f60718293a4b5c6d7e8f901234567&quot;&gt;&lt;tt&gt;0a1b2c3&lt;/tt&gt;&lt;/a&gt;)&lt;/li&gt;
+&lt;/ul&gt;
+&lt;div class=&quot;markdown-heading&quot;&gt;&lt;h3 class=&quot;heading-element&quot;&gt;Upgrade checklist&lt;/h3&gt;&lt;a id=&quot;user-content-upgrade-checklist&quot; class=&quot;anchor&quot; aria-label=&quot;Permalink: Upgrade checklist&quot; href=&quot;#upgrade-checklist&quot;&gt;&lt;svg class=&quot;octicon octicon-link&quot; viewBox=&quot;0 0 16 16&quot; width=&quot;16&quot; height=&quot;16&quot; aria-hidden=&quot;true&quot;&gt;&lt;path d=&quot;m7.775 3.275&quot;&gt;&lt;/path&gt;&lt;/svg&gt;&lt;/a&gt;&lt;/div&gt;
+&lt;ul class=&quot;contains-task-list&quot;&gt;
+&lt;li class=&quot;task-list-item&quot;&gt;&lt;input type=&quot;checkbox&quot; id=&quot;&quot; disabled=&quot;&quot; class=&quot;task-list-item-checkbox&quot; checked=&quot;&quot;&gt; Read the notes&lt;/li&gt;
+&lt;li class=&quot;task-list-item&quot;&gt;&lt;input type=&quot;checkbox&quot; id=&quot;&quot; disabled=&quot;&quot; class=&quot;task-list-item-checkbox&quot;&gt; Rebuild your archives&lt;/li&gt;
+&lt;/ul&gt;
+&lt;markdown-accessiblity-table&gt;&lt;table&gt;
+&lt;thead&gt;&lt;tr&gt;&lt;th&gt;Platform&lt;/th&gt;&lt;th&gt;Asset&lt;/th&gt;&lt;/tr&gt;&lt;/thead&gt;
+&lt;tbody&gt;&lt;tr&gt;&lt;td&gt;Linux x86_64&lt;/td&gt;&lt;td&gt;&lt;code class=&quot;notranslate&quot;&gt;tinyzip-2.4.0-linux-x86_64.tar.gz&lt;/code&gt;&lt;/td&gt;&lt;/tr&gt;&lt;/tbody&gt;
+&lt;/table&gt;&lt;/markdown-accessiblity-table&gt;
+&lt;p&gt;&lt;strong&gt;Full Changelog&lt;/strong&gt;: &lt;a class=&quot;commit-link&quot; href=&quot;https://github.example/sample-org/tinyzip/compare/v2.3.1...v2.4.0&quot;&gt;&lt;tt&gt;v2.3.1...v2.4.0&lt;/tt&gt;&lt;/a&gt;&lt;/p&gt;</content>
+    <author>
+      <name>release-bot</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.github.example/u/1?s=60&amp;v=4"/>
+  </entry>
+</feed>

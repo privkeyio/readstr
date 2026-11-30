@@ -1,0 +1,17 @@
+{
+  "id": "1111111111111111111111111111111111111111111111111111111111111111",
+  "pubkey": "2222222222222222222222222222222222222222222222222222222222222222",
+  "created_at": 1796011200,
+  "kind": 30023,
+  "tags": [
+    ["d", "rope-bridges"],
+    ["title", "Rope bridges, knot by knot"],
+    ["summary", "A long-form note in Markdown, as NIP-23 carries it."],
+    ["published_at", "1796011200"],
+    ["t", "knots"],
+    ["image", "https://nostr-img.example/rope.jpg"]
+  ],
+  "content": "Rope bridges are older than iron ones, and lighter. This is a note about the **three knots** that hold one up, with a nod to nostr:npub1yg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3q2pw2gm for the photos.\n\n## The knots\n\n1. The clove hitch, for the handrails.\n2. The bowline, for the anchors.\n   - tied with the rabbit and the tree\n   - checked twice\n3. The prusik, for adjusting tension.\n\n- [x] buy rope\n- [ ] find a gorge\n\n> A bridge is only as strong as the knot nobody checked.\n\n| Knot | Holds | Slips? |\n|------|------:|:------:|\n| Clove hitch | 5 kN | sometimes |\n| Bowline | 8 kN | rarely |\n\n```sh\n# count the knots in a plan\ngrep -c knot bridge-plan.txt\n```\n\nInline `code`, ~~a struck idea~~, and a footnote.[^1]\n\n![A rope bridge over a gorge](https://nostr-img.example/rope.jpg)\n\n<details><summary>Raw HTML in Markdown</summary>It shows as text.</details>\n\n[^1]: Footnotes are an extension most clients ignore.\n\n---\n\nSee [the knot index](https://knots.example.org/index) for more."
+  ,
+  "sig": "33333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333"
+}

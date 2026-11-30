@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Synthetic rendering fixture, 2026-11-30: copies the table markup common
+     to documentation and data blogs: a caption, thead/tbody/tfoot, th with
+     scope, colspan/rowspan, a twelve-column wide table, and a table nested in
+     a cell. All content is made up. -->
+<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/">
+<channel>
+<title>Tidy Numbers</title>
+<link>https://numbers.example.com/</link>
+<description>Tables, mostly</description>
+<item>
+<title>Rainfall by month, and other tables</title>
+<link>https://numbers.example.com/rainfall</link>
+<guid>https://numbers.example.com/rainfall</guid>
+<pubDate>Mon, 30 Nov 2026 01:30:00 +0000</pubDate>
+<content:encoded><![CDATA[<p>A small table with a caption and a footer.</p>
+<table class="data"><caption>Rainfall in millimetres</caption><colgroup><col span="1"><col span="2"></colgroup>
+<thead><tr><th scope="col">Town</th><th scope="col">October</th><th scope="col">November</th></tr></thead>
+<tbody><tr><th scope="row">Northfield</th><td align="right">81</td><td align="right">104</td></tr>
+<tr><th scope="row">Southmere</th><td align="right">62</td><td align="right">77</td></tr></tbody>
+<tfoot><tr><td colspan="3"><small>Source: an imaginary rain gauge.</small></td></tr></tfoot></table>
+<p>A wide table, twelve months across.</p>
+<table><tr><th>Jan</th><th>Feb</th><th>Mar</th><th>Apr</th><th>May</th><th>Jun</th><th>Jul</th><th>Aug</th><th>Sep</th><th>Oct</th><th>Nov</th><th>Dec</th></tr>
+<tr><td>91.4</td><td>66.0</td><td>70.2</td><td>58.9</td><td>55.1</td><td>60.7</td><td>48.3</td><td>64.4</td><td>71.0</td><td>81.2</td><td>104.6</td><td>99.9</td></tr></table>
+<p>Merged cells.</p>
+<table border="1"><tr><th rowspan="2">Station</th><th colspan="2">Readings</th></tr><tr><th>Min</th><th>Max</th></tr><tr><td>Hilltop</td><td>2</td><td>9</td></tr></table>
+<p>A table inside a table.</p>
+<table><tr><td>Outer cell</td><td><table><tr><td>Inner A</td><td>Inner B</td></tr></table></td></tr></table>
+<p>The end.</p>]]></content:encoded>
+</item>
+</channel>
+</rss>
