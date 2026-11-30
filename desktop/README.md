@@ -1,5 +1,7 @@
 # Readstr for Omarchy
 
+![Readstr for Omarchy](screenshot.png)
+
 A native desktop Readstr for [Omarchy](https://omarchy.org): one window,
 keyboard first, following the Omarchy theme and language live, and installed
 as an Arch package so it shows up in the app launcher. It is built with C++
@@ -36,6 +38,11 @@ bin/build      # qmake6 + make into build/readstr
 bin/test       # builds and runs the Qt Test suite offscreen
 bin/install    # makepkg -fsi, so Readstr appears in the launcher (Super + Space)
 ```
+
+`bin/screenshot screenshot.png` saves the picture above again: the whole
+window offscreen, with a made-up library, the default theme, and English.
+The bytes depend on the installed fonts and on the PNG optimizer, if any, and
+stay the same from run to run on the same machine.
 
 Run `build/readstr` (or `build/readstr open`) to open the window.
 

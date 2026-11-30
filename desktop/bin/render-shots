@@ -19,7 +19,7 @@ cd "$ROOT/build/tests"
 qmake6 "$ROOT/tests/readstr_tests.pro"
 make -j"$(nproc)"
 # Omarchy's own theme and locale stay out of the shots.
-env -u OMARCHY_PATH QT_QPA_PLATFORM=offscreen QT_QUICK_CONTROLS_STYLE=Material READSTR_RENDER_SHOTS="$OUT" \
+env -u OMARCHY_PATH -u QT_QPA_PLATFORMTHEME -u HYPRLAND_INSTANCE_SIGNATURE QT_QPA_PLATFORM=offscreen QT_QUICK_CONTROLS_STYLE=Material READSTR_RENDER_SHOTS="$OUT" \
     ./readstr_tests renderFixtures
 
 echo "Saved the shots in $OUT"

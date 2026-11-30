@@ -6,15 +6,15 @@
 <rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
   <channel>
     <title>Static Orchard</title>
-    <link>https://orchard.example.dev/</link>
+    <link>https://orchard.example/</link>
     <description>Recent content on Static Orchard</description>
     <generator>Hugo</generator>
     <language>en-us</language>
     <item>
       <title>Grafting a Go module</title>
-      <link>https://orchard.example.dev/posts/grafting/</link>
+      <link>https://orchard.example/posts/grafting/</link>
       <pubDate>Mon, 30 Nov 2026 05:00:00 +0000</pubDate>
-      <guid>https://orchard.example.dev/posts/grafting/</guid>
+      <guid>https://orchard.example/posts/grafting/</guid>
       <description>&lt;nav id=&#34;TableOfContents&#34;&gt;
   &lt;ul&gt;
     &lt;li&gt;&lt;a href=&#34;#the-rootstock&#34;&gt;The rootstock&lt;/a&gt;&lt;/li&gt;
