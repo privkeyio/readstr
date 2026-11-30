@@ -8558,18 +8558,46 @@ private slots:
         connect(window, &QQuickWindow::frameSwapped, window, [&drawn] { drawn = true; });
         window->show();
         QVERIFY(QTest::qWaitFor([&] { return drawn; }, 5000));
-        drawn = false;
-        QElapsedTimer timer;
-        timer.start();
-        root->property("body").value<QObject *>()->setProperty("text", out);
-        window->update();
-        QVERIFY(QTest::qWaitFor([&] { return drawn; }, 60000));
-        // Eight quotes leave a 60-pixel column, which takes about 0.9 s to
-        // draw here, and the 32 that got through before the limit about 14 s
-        // (the other rows take 0.1 s). Both grow with the square of the text,
-        // so no input size parts them further; this bound leaves room of more
-        // than three times either way.
-        QVERIFY2(timer.elapsed() < 4000, qPrintable(QString("%1 ms").arg(timer.elapsed())));
+        QObject *body = root->property("body").value<QObject *>();
+        qint64 elapsed = -1;
+        const auto paint = [&](const QString &text) {
+            drawn = false;
+            elapsed = -1;
+            QElapsedTimer timer;
+            timer.start();
+            body->setProperty("text", text);
+            window->update();
+            if (QTest::qWaitFor([&] { return drawn; }, 60000))
+                elapsed = timer.elapsed();
+        };
+        // The same words with nothing around them, drawn in the same window,
+        // say how fast this machine is, so the bound below holds on a slow
+        // runner as well as here.
+        paint(words);
+        QVERIFY(elapsed >= 0);
+        const qint64 baseline = elapsed;
+        paint(out);
+        QVERIFY(elapsed >= 0);
+        // Eight quotes leave a 60-pixel column, which takes about 12 times as
+        // long to draw as the words alone (0.93 s against 0.08 s here), and
+        // the 32 levels of any row that got through before the limit 150 to
+        // 180 times (13 to 14 s); the other rows take at most a few times as
+        // long as the words. Both grow with the square of the text, so no
+        // input size parts them further, and 40 times leaves room of more
+        // than three times either way. Without a real font, as on a bare CI
+        // image, every character is a wide box, so fewer fit the column and
+        // the eight quotes take about 51 times as long (3.4 s) while the 32
+        // still take about 180; 100 times leaves room of almost two times
+        // either way, which is all that gap allows. The floor keeps a
+        // baseline too short for the timer to measure from making the bound
+        // too tight to meet.
+        const bool realFont = !QFontInfo(QGuiApplication::font()).family().isEmpty();
+        const qint64 maxSlowdown = realFont ? 40 : 100, minBaseline = 50;
+        QVERIFY2(elapsed <= maxSlowdown * qMax(baseline, minBaseline),
+                 qPrintable(QString("%1 ms against %2 ms unindented, at most %3 times allowed")
+                                .arg(elapsed)
+                                .arg(baseline)
+                                .arg(maxSlowdown)));
     }
 
     void sanitizerOnlyLinksTheWeb_data()
@@ -8748,6 +8776,16 @@ private slots:
                 + QString("</b>").repeated(Sanitizer::maxDepth) + "<figcaption>x</figcaption>y",
             base);
         QVERIFY2(captions.endsWith("</b><p><em>x</em></p>y"), qPrintable(captions));
+        // An indenting start dropped for depth, not for indentation, ends
+        // only itself too, not the shown quote and lists around it.
+        for (const int quotes : {Sanitizer::maxIndentDepth, 1}) {
+            const QString opened = QString("<blockquote>").repeated(quotes)
+                                   + QString("<dl>").repeated(Sanitizer::maxDepth - quotes);
+            const QString closed = QString("</dl>").repeated(Sanitizer::maxDepth - quotes)
+                                   + QString("</blockquote>").repeated(quotes);
+            QCOMPARE(Sanitizer::toRichText(opened + "<blockquote>x</blockquote>y" + closed, base),
+                     opened + "xy" + closed);
+        }
     }
 
     void sanitizerStaysFastOnHostileInput_data()

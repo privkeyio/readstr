@@ -450,9 +450,9 @@ private:
     }
 
     // A start that was not shown, an indenting block past maxIndentDepth or
-    // a caption past maxDepth, remembered by where in m_open it would be, so
-    // its end ends it and nothing of the author's around it, and so it is
-    // forgotten once whatever held it closes.
+    // maxDepth or a caption past maxDepth, remembered by where in m_open it
+    // would be, so its end ends it and nothing of the author's around it,
+    // and so it is forgotten once whatever held it closes.
     void skip(const QString &name) {
         const qsizetype at = m_open.size();
         // Repeats at one place are counted, which keeps the list no longer
@@ -600,8 +600,13 @@ private:
         }
         if (!inlines.contains(tag.name))
             endRuby();
-        if (m_open.size() >= Sanitizer::maxDepth)
+        if (m_open.size() >= Sanitizer::maxDepth) {
+            // An indenting block's end goes through closeKept, which would
+            // otherwise close a shown block of the same name further out.
+            if (indenting.contains(tag.name))
+                skip(tag.name);
             return;
+        }
         if (indenting.contains(tag.name)
             && std::count_if(m_open.cbegin(), m_open.cend(),
                              [](const QString &open) { return indenting.contains(open); })
@@ -616,7 +621,7 @@ private:
     }
 
     // A kept tag's end. When its start was one of the indenting blocks past
-    // the limit, it ends only what was opened inside that block.
+    // either limit, it ends only what was opened inside that block.
     void closeKept(const QString &name) {
         const qsizetype skipped = takeSkipped(name, m_open.lastIndexOf(name));
         if (skipped >= 0) {
