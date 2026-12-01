@@ -382,6 +382,36 @@ QString filterBody(const QString &summary, const QString &content, const QString
     return text.isEmpty() ? shown : shown + QLatin1Char('\n') + text;
 }
 
+// Whether the index's tokenizer, unicode61, keeps a code point in a word.
+// It classifies by Unicode 6.1 and Qt by a newer version, and it keeps the
+// letters and digits assigned since then in words as well. Of what Qt calls
+// a letter or digit, only these differ: Unicode 6.1 called them spacing
+// marks, which the tokenizer reads as separators, and later versions letters
+// (the New Tai Lue vowel signs and two Vedic signs). The test
+// searchTermsFollowTheTokenizer checks every code point against SQLite's own
+// tokenizer, so a newer SQLite or Qt that classifies one differently fails
+// there.
+bool isWordCharacter(uint point) {
+    if ((point >= 0x19B0 && point <= 0x19C0) || point == 0x19C8 || point == 0x19C9 || point == 0x1CF2 ||
+        point == 0x1CF3)
+        return false;
+    return QChar::isLetterOrNumber(point);
+}
+
+// Whether unicode61 keeps a combining mark inside the word around it rather
+// than parting the word there: the diacritics remove_diacritics folds, and
+// marks Unicode 6.1 did not have, or called letters (two Mongolian ones).
+// searchTermsFollowTheTokenizer checks every mark against the tokenizer.
+bool isWordMark(uint point) {
+    if (!QChar::isMark(point))
+        return false;
+    if (point >= 0x0300 && point <= 0x0331)
+        return point <= 0x0304 || (point >= 0x0306 && point <= 0x030C) || point == 0x030F || point == 0x0311 ||
+               point == 0x031B || (point >= 0x0323 && point <= 0x0328) || point == 0x032D || point == 0x032E ||
+               point >= 0x0330;
+    return point == 0x1885 || point == 0x1886 || QChar::unicodeVersion(point) > QChar::Unicode_6_1;
+}
+
 // The rules `source` (filter_rules' entries, in order) holds, as
 // Store::filterRules() describes.
 QList<KeywordFilter::Rule> parseFilterRules(const QStringList &source, QStringList *dropped) {
@@ -731,11 +761,11 @@ QString Store::matchExpression(const QString &query) {
     QStringList terms;
     bool lastIsOneLetter = false;
     for (const QString &chunk : chunks) {
-        // A term of only punctuation would be an empty phrase, which matches
-        // nothing; the tokenizer splits words where the term has punctuation.
+        // A term of only punctuation, or of other characters the tokenizer
+        // reads as separators, would be an empty phrase, which alone matches
+        // nothing; the tokenizer splits words where the term has them.
         const QList<uint> points = chunk.toUcs4();
-        const auto letters =
-            std::count_if(points.begin(), points.end(), [](uint point) { return QChar::isLetterOrNumber(point); });
+        const auto letters = std::count_if(points.begin(), points.end(), isWordCharacter);
         if (letters == 0)
             continue;
         // The term is rebuilt from its code points, in which toUcs4() made
@@ -754,17 +784,18 @@ QString Store::matchExpression(const QString &query) {
         terms << quoted;
         // The prefix applies to the last word the tokenizer finds in the
         // term (the "b" of "foo-b"), so that is the word measured: its run of
-        // letters and digits, with combining marks kept inside it. A lone
-        // letter of a script written without spaces (Chinese, Japanese,
-        // Thai) still matches as a prefix, as the tokenizer keeps a whole
-        // run of such text as one word and a single one would find nothing.
+        // letters and digits, through the marks the tokenizer keeps inside a
+        // word but not past any other mark, which parts it. A lone letter of
+        // a script written without spaces (Chinese, Japanese, Thai) still
+        // matches as a prefix, as the tokenizer keeps a whole run of such
+        // text as one word and a single one would find nothing.
         auto end = points.rbegin();
-        while (!QChar::isLetterOrNumber(*end))
+        while (!isWordCharacter(*end))
             ++end;
         qsizetype lastWord = 0;
         uint lastLetter = 0;
-        for (auto it = end; it != points.rend() && (QChar::isLetterOrNumber(*it) || QChar::isMark(*it)); ++it)
-            if (QChar::isLetterOrNumber(*it)) {
+        for (auto it = end; it != points.rend() && (isWordCharacter(*it) || isWordMark(*it)); ++it)
+            if (isWordCharacter(*it)) {
                 ++lastWord;
                 lastLetter = *it;
             }
