@@ -65,9 +65,6 @@ QByteArray hostHeader(const QUrl &url) {
     return host;
 }
 
-// Takes a lookup's addresses, or its error, on the Fetcher's thread.
-using Answer = std::function<void(const QList<QHostAddress> &addresses, const QString &error)>;
-
 #ifdef READSTR_TESTS
 struct TestResolver {
     Fetcher::Resolver resolve;
@@ -90,31 +87,8 @@ bool isPublicAddress(const QHostAddress &address) {
     return !Fetcher::isLocalHost(address.toString());
 }
 
-// Whether every address is public. One local address among public ones is
-// enough to refuse the name: which of them a connection would use is not up
-// to us, and a name that names the local network at all is not one to trust.
-bool allPublic(const QList<QHostAddress> &addresses) {
-    for (const QHostAddress &address : addresses)
-        if (!isPublicAddress(address))
-            return false;
-    return true;
-}
-
-// The most of a name's checked addresses one request tries, so a long
-// answer cannot stretch the work of one fetch.
+// The most of a name's checked addresses one request tries.
 constexpr int maxCandidates = 4;
-
-// The checked addresses in the order they are tried: IPv4 first, as the
-// addresses most networks can reach, then the rest, each once.
-QList<QHostAddress> orderedCandidates(const QList<QHostAddress> &addresses) {
-    QList<QHostAddress> ordered;
-    for (const bool ipv4 : {true, false})
-        for (const QHostAddress &address : addresses)
-            if ((address.protocol() == QAbstractSocket::IPv4Protocol) == ipv4 && !ordered.contains(address)
-                && ordered.size() < maxCandidates)
-                ordered << address;
-    return ordered;
-}
 
 // Whether a reply failed for want of a connection to its address, so
 // another of the name's addresses may still be reached. TLS failures and
@@ -181,6 +155,49 @@ QByteArray Fetcher::userAgent() { return QByteArrayLiteral("readstr-desktop/" RE
 
 QByteArray Fetcher::imageUserAgent() { return QByteArrayLiteral("readstr"); }
 
+bool Fetcher::allPublic(const QList<QHostAddress> &addresses) {
+    for (const QHostAddress &address : addresses)
+        if (!isPublicAddress(address))
+            return false;
+    return true;
+}
+
+QList<QHostAddress> Fetcher::connectionCandidates(const QList<QHostAddress> &addresses) {
+    QList<QHostAddress> ordered;
+    for (const bool ipv4 : {true, false})
+        for (const QHostAddress &address : addresses)
+            if ((address.protocol() == QAbstractSocket::IPv4Protocol) == ipv4 && !ordered.contains(address)
+                && ordered.size() < maxCandidates)
+                ordered << address;
+    return ordered;
+}
+
+int Fetcher::lookUpHost(const QString &name, QObject *context, Answer answer) {
+    // The answer comes on this thread, so the pointer is read where
+    // `context` lives. It is queued even so, which keeps `answer` from
+    // running inside the caller when a lookup answers at once.
+    const QPointer<QObject> self(context);
+    QThread *const home = context->thread();
+    const Answer queued = [self, home, answer](const QList<QHostAddress> &addresses, const QString &error) {
+        Q_ASSERT(QThread::currentThread() == home);
+        Q_UNUSED(home);
+        if (QObject *object = self.data())
+            QMetaObject::invokeMethod(
+                object, [answer, addresses, error] { answer(addresses, error); }, Qt::QueuedConnection);
+    };
+#ifdef READSTR_TESTS
+    if (testResolver().resolve) {
+        testResolver().resolve(name, queued);
+        return -1;
+    }
+#endif
+    // With `context` as its context, the lookup answers on this thread, and
+    // never once `context` is gone.
+    return QHostInfo::lookupHost(name, context, [queued](const QHostInfo &info) {
+        queued(info.addresses(), info.error() == QHostInfo::NoError ? QString() : info.errorString());
+    });
+}
+
 bool Fetcher::isLocalHost(const QString &host) {
     QString name = host.toLower();
     // A trailing dot names the same host, so "localhost." is localhost.
@@ -228,6 +245,10 @@ bool Fetcher::isLocalHost(const QString &host) {
             address = QHostAddress(v4At(12));
         else if (address.isInSubnet(QHostAddress(QStringLiteral("2002::")), 16))
             address = QHostAddress(v4At(2));
+        // Every public IPv6 host is in global unicast (2000::/3); the rest
+        // is reserved or for local use, though Qt names few of those ranges.
+        else if (!address.isInSubnet(QHostAddress(QStringLiteral("2000::")), 3))
+            return true;
     }
     // Besides the private and special ranges Qt names: "this network"
     // (0.0.0.0/8), carrier-grade NAT (100.64.0.0/10), the IETF protocol
@@ -342,33 +363,11 @@ void Fetcher::fetchWithin(const FetchRequest &request, std::function<void(const 
             result.error = timedOut(limits);
             return done(result);
         }
-        send(request, std::move(done), limits, hops, left, orderedCandidates(addresses));
+        send(request, std::move(done), limits, hops, left, connectionCandidates(addresses));
     };
-    // The answer comes on this thread, so the pointer is read where the
-    // Fetcher lives. It is queued even so, which keeps `done` from running
-    // inside fetch() when a lookup answers at once.
-    const QPointer<Fetcher> self(this);
-    QThread *const home = thread();
-    const Answer answer = [self, home, take](const QList<QHostAddress> &addresses, const QString &error) {
-        Q_ASSERT(QThread::currentThread() == home);
-        Q_UNUSED(home);
-        if (Fetcher *fetcher = self.data())
-            QMetaObject::invokeMethod(
-                fetcher, [take, addresses, error]() mutable { take(addresses, error); }, Qt::QueuedConnection);
-    };
-    const QString name = request.url.host(QUrl::FullyEncoded);
-#ifdef READSTR_TESTS
-    if (testResolver().resolve) {
-        testResolver().resolve(name, answer);
-        return;
-    }
-#endif
-    // With `this` as its context, the lookup answers on this thread, and
-    // never once the Fetcher is gone.
-    *lookup = QHostInfo::lookupHost(name, this, [answer](const QHostInfo &info) {
-        answer(info.addresses(), info.error() == QHostInfo::NoError ? QString() : info.errorString());
-    });
-    m_lookups.insert(*lookup);
+    *lookup = lookUpHost(request.url.host(QUrl::FullyEncoded), this, take);
+    if (*lookup >= 0)
+        m_lookups.insert(*lookup);
 }
 
 void Fetcher::send(const FetchRequest &request, std::function<void(const FetchResult &)> done, const Limits &limits,

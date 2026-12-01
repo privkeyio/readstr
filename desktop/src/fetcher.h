@@ -156,17 +156,35 @@ public:
     // relay on one.
     static bool isHomeNetworkName(const QString &host);
 
+    // Takes a lookup's addresses, or its error.
+    using Answer = std::function<void(const QList<QHostAddress> &addresses, const QString &error)>;
+    // Looks `name` up as publicHostsOnly does, with the system's resolver
+    // (or the test build's), and calls `answer` once, always queued, on
+    // `context`'s thread, the thread this is called on, and never once
+    // `context` is gone. Returns the system lookup's id, for
+    // QHostInfo::abortHostLookup, or -1 when there is none to give up.
+    static int lookUpHost(const QString &name, QObject *context, Answer answer);
+    // publicHostsOnly's rule for a name's addresses: every one must be
+    // public (isLocalHost refuses none of them). One local address among
+    // public ones is enough to refuse the name: which of them a connection
+    // would use is not up to us, and a name that names the local network at
+    // all is not one to trust.
+    static bool allPublic(const QList<QHostAddress> &addresses);
+    // The checked addresses a connection tries, in order: IPv4 first, as
+    // the addresses most networks can reach, then the rest, each once and
+    // at most four, so a long answer cannot stretch the work of one request.
+    static QList<QHostAddress> connectionCandidates(const QList<QHostAddress> &addresses);
+
 #ifdef READSTR_TESTS
     // Only in the test build (tests/readstr_tests.pro defines
     // READSTR_TESTS), so the app always looks names up with QHostInfo and
     // takes no local address for a public one.
     //
     // Looks a name up for publicHostsOnly: calls `answer` once with the
-    // name's addresses or an error. It must call it on the thread of the
-    // Fetcher that asked, the thread `resolver` itself is called on, since
-    // the answer checks there whether that Fetcher still exists; it may
-    // call it before returning or later.
-    using Answer = std::function<void(const QList<QHostAddress> &addresses, const QString &error)>;
+    // name's addresses or an error. It must call it on the thread that
+    // asked, the thread `resolver` itself is called on, since the answer
+    // checks there whether the object that asked still exists; it may call
+    // it before returning or later.
     using Resolver = std::function<void(const QString &host, const Answer &answer)>;
     // Looks names up with `resolver` instead of the system's resolver
     // (QHostInfo), and takes `treatedAsPublic` for public addresses, so a

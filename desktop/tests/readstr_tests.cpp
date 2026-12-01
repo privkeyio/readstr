@@ -30,6 +30,7 @@
 #include <QImageWriter>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QNetworkInterface>
 #include <QNetworkProxy>
 #include <QRandomGenerator>
 #include <QRegularExpression>
@@ -94,6 +95,7 @@
 #include "theme.h"
 #include "thumbnails.h"
 #include "translator.h"
+#include "videoproxy.h"
 #include "wipe.h"
 
 // Answers the OPML dialogs the way a user would, without a portal.
@@ -581,6 +583,44 @@ public:
     QList<QByteArray> hosts;
     int connections = 0;
 };
+
+// A client of a VideoProxy, which runs on the test's thread too, so every
+// wait lets the event loop run.
+class ProxyClient {
+public:
+    explicit ProxyClient(quint16 port) { m_socket.connectToHost(QHostAddress::LocalHost, port); }
+
+    void send(const QByteArray &bytes) { m_socket.write(bytes); }
+    // Everything received once it holds `marker`, or, without one, once the
+    // proxy has closed the connection, or when `timeoutMs` has passed.
+    QByteArray waitFor(const QByteArray &marker, int timeoutMs = 5000)
+    {
+        QElapsedTimer clock;
+        clock.start();
+        while (clock.elapsed() < timeoutMs) {
+            m_received += m_socket.readAll();
+            if (marker.isEmpty() ? m_socket.state() == QAbstractSocket::UnconnectedState : m_received.contains(marker))
+                break;
+            QTest::qWait(5);
+        }
+        m_received += m_socket.readAll();
+        return m_received;
+    }
+    QByteArray untilClosed(int timeoutMs = 5000) { return waitFor({}, timeoutMs); }
+    bool closed() const { return m_socket.state() == QAbstractSocket::UnconnectedState; }
+
+private:
+    QTcpSocket m_socket;
+    QByteArray m_received;
+};
+
+// What the proxy answers `request` with, on a connection of its own.
+static QByteArray askProxy(const VideoProxy &proxy, const QByteArray &request)
+{
+    ProxyClient client(proxy.port());
+    client.send(request);
+    return client.untilClosed();
+}
 
 class ReadstrTests : public QObject {
     Q_OBJECT
@@ -15403,7 +15443,11 @@ private slots:
                                  // The same through mapped, SIIT, NAT64 and 6to4 forms, and SIIT
                                  // around local addresses.
                                  "::ffff:192.0.0.2", "::ffff:203.0.113.7", "::ffff:0:c000:2", "64:ff9b::192.0.0.1",
-                                 "2002:c000:0002::1", "::ffff:0:a00:1", "::ffff:0:7f00:1", "::ffff:0:0:0"})
+                                 "2002:c000:0002::1", "::ffff:0:a00:1", "::ffff:0:7f00:1", "::ffff:0:0:0",
+                                 // IPv6 outside global unicast (2000::/3), which no public
+                                 // host has, though Qt names no range for it.
+                                 "::fff:7f00:9", "f:e80::1", "2:7f00:9::", "64:ff9c::a00:1", "64:ff9b:2::1",
+                                 "1fff:ffff::1", "4000::1", "e000::1"})
             QVERIFY2(Fetcher::isLocalHost(host), host);
         // Home router names stay public here, as on main, so Sync with Nostr
         // and a bunker relay still reach them; only images refuse them.
@@ -15418,8 +15462,8 @@ private slots:
         // ranges, stay public.
         for (const char *host : {"1.1.1.1", "198.17.255.255", "198.20.0.0", "223.255.255.255", "::ffff:1.1.1.1",
                                  "::1.1.1.1", "64:ff9b::1.1.1.1", "64:ff9b::808:808", "2002:0101:0101::1",
-                                 "64:ff9c::a00:1", "2606:4700:4700::1111", "2001:db9::1", "2001:1::1",
-                                 "64:ff9b:2::1", "example.com", "lan.example.com", "home.example.com", "arpa.lan.example",
+                                 "2606:4700:4700::1111", "2001:db9::1", "2001:1::1", "2000::1",
+                                 "3fff:ffff::1", "example.com", "lan.example.com", "home.example.com", "arpa.lan.example",
                                  "191.255.255.255", "192.0.1.0", "192.0.3.0", "198.51.99.255", "198.51.101.0",
                                  "203.0.112.255", "203.0.114.0", "2001:db7:ffff::1", "::ffff:0:101:101"})
             QVERIFY2(!Fetcher::isLocalHost(host), host);
@@ -18372,6 +18416,9 @@ private slots:
         qputenv("READSTR_HOME", dir.path().toUtf8());
         // Thumbnails on this machine, which the window never asks.
         seedVideos(QUrl("http://127.0.0.1:1/a.jpg"), QUrl("http://127.0.0.1:1/b.jpg"));
+        // As on a kernel that can confine mpv, whichever this one is.
+        const auto restore = qScopeGuard([] { VideoPlayer::setConfinementForTests(std::nullopt); });
+        VideoPlayer::setConfinementForTests(true);
         Backend backend;
         QList<QPair<QString, QStringList>> launched;
         Backend::Launch answer = Backend::Launch::Started;
@@ -18384,8 +18431,10 @@ private slots:
         backend.selectArticle(0);
         backend.playVideo();
         QCOMPARE(launched.size(), 1);
-        QCOMPARE(launched.first().first, QString("mpv"));
-        QCOMPARE(launched.first().second, QStringList({"--", "https://cdn.example.com/a.mp4"}));
+        // `readstr play`, which runs mpv behind the proxy, and no longer mpv
+        // itself.
+        QCOMPARE(launched.first().first, QCoreApplication::applicationFilePath());
+        QCOMPARE(launched.first().second, QStringList({"play", "--", "https://cdn.example.com/a.mp4"}));
         QVERIFY(!backend.statusError());
         QVERIFY(backend.status().contains("Slow"));
 
@@ -18397,15 +18446,396 @@ private slots:
         backend.playVideo();
         QVERIFY(backend.statusError());
         QVERIFY(backend.status().contains("mpv did not start"));
+        // Where mpv cannot be kept off the local network, nothing is
+        // launched, and the window says why rather than leave it to the
+        // helper's unseen stderr.
+        VideoPlayer::setConfinementForTests(false);
+        answer = Backend::Launch::Started;
+        backend.playVideo();
+        QCOMPARE(launched.size(), 3);
+        QVERIFY(backend.statusError());
+        QCOMPARE(backend.status(), QString("Cannot play the video: this system cannot keep mpv off the local network "
+                                           "(it needs Linux 6.7 or later with Landlock)"));
+        VideoPlayer::setConfinementForTests(true);
         backend.selectArticle(2);
         backend.playVideo();
         QCOMPARE(launched.size(), 3);
         QCOMPARE(backend.status(), QString("This article has no video to play"));
 
-        // Without mpv on PATH the real launcher says so, and starts nothing.
+        // Without mpv on PATH the real launcher says so, and starts nothing,
+        // though the helper itself is there.
         QTemporaryDir empty;
         qputenv("PATH", empty.path().toUtf8());
-        QCOMPARE(Backend::launchDetached("mpv", {"--", "https://cdn.example.com/a.mp4"}), Backend::Launch::Missing);
+        QCOMPARE(Backend::launchPlayer(QCoreApplication::applicationFilePath(),
+                                       {"play", "--", "https://cdn.example.com/a.mp4"}),
+                 Backend::Launch::Missing);
+    }
+
+    void videoProxyTunnelsToPublicHostsOnly()
+    {
+        FakeHttpServer server;
+        server.serve("/a", "tunnelled", "text/plain");
+        server.route("/stall", [](const FakeHttpServer::Request &) {
+            FakeHttpServer::Response response;
+            response.stall = true;
+            return response;
+        });
+        const QHostAddress local(QHostAddress::LocalHost);
+        FakeResolver resolver(
+            [&local](const QString &host) -> QList<QHostAddress> {
+                if (host == "video.example.invalid")
+                    return {local};
+                if (host == "lan.example.invalid")
+                    return {QHostAddress("192.168.1.5")};
+                if (host == "loopback.example.invalid")
+                    return {QHostAddress("::1")};
+                // One local address among public ones is enough.
+                if (host == "mixed.example.invalid")
+                    return {local, QHostAddress("10.0.0.1")};
+                return {};
+            },
+            {local});
+        VideoProxy proxy;
+        VideoProxy::Limits limits;
+        limits.tunnelPort = server.serverPort();
+        limits.idleTimeoutMs = 300;
+        proxy.setLimits(limits);
+        QVERIFY(proxy.listen());
+        const QByteArray port = QByteArray::number(server.serverPort());
+
+        ProxyClient client(proxy.port());
+        client.send("CONNECT video.example.invalid:" + port + " HTTP/1.1\r\nHost: video.example.invalid:" + port
+                    + "\r\n\r\n");
+        QVERIFY(client.waitFor("\r\n\r\n").startsWith("HTTP/1.1 200 "));
+        client.send("GET /a HTTP/1.1\r\nHost: video.example.invalid\r\n\r\n");
+        const QByteArray tunnelled = client.untilClosed();
+        QVERIFY2(tunnelled.endsWith("\r\n\r\ntunnelled"), tunnelled.constData());
+        // Looked up once, and connected to the address checked.
+        QCOMPARE(resolver.asked, QStringList{"video.example.invalid"});
+
+        const QList<QPair<QByteArray, int>> refused = {
+            {"lan.example.invalid", 403},      {"loopback.example.invalid", 403}, {"mixed.example.invalid", 403},
+            {"nowhere.example.invalid", 502},  {"127.0.0.1", 403},                {"[::1]", 403},
+            {"[::ffff:127.0.0.1]", 403},       {"localhost", 403},                {"router.lan", 403},
+            {"printer", 403},
+        };
+        for (const auto &[host, status] : refused) {
+            const QByteArray answer = askProxy(proxy, "CONNECT " + host + ':' + port + " HTTP/1.1\r\n\r\n");
+            QVERIFY2(answer.startsWith("HTTP/1.1 " + QByteArray::number(status) + ' '), host + ": " + answer);
+        }
+        QCOMPARE(server.requests.size(), 1);
+        // A name or address refused as it is was never looked up.
+        QCOMPARE(resolver.asked, QStringList({"video.example.invalid", "lan.example.invalid",
+                                              "loopback.example.invalid", "mixed.example.invalid",
+                                              "nowhere.example.invalid"}));
+
+        // An open tunnel through which nothing passes is closed.
+        ProxyClient idle(proxy.port());
+        idle.send("CONNECT video.example.invalid:" + port + " HTTP/1.1\r\n\r\n");
+        QVERIFY(idle.waitFor("\r\n\r\n").startsWith("HTTP/1.1 200 "));
+        idle.send("GET /stall HTTP/1.1\r\n\r\n");
+        idle.untilClosed();
+        QVERIFY(idle.closed());
+        QTRY_COMPARE(proxy.connections(), 0);
+    }
+
+    void videoProxyCarriesHttpsThroughItsTunnel()
+    {
+        // The way mpv's https goes: TLS inside a CONNECT, verified for the
+        // name, which the proxy never sees inside.
+        FakeTlsServer server;
+        QVERIFY(server.isListening());
+        const QSslConfiguration original = QSslConfiguration::defaultConfiguration();
+        const auto restore = qScopeGuard([&original] { QSslConfiguration::setDefaultConfiguration(original); });
+        QSslConfiguration trusting = original;
+        trusting.addCaCertificate(QSslCertificate(QByteArray(testCertificate)));
+        QSslConfiguration::setDefaultConfiguration(trusting);
+        FakeResolver resolver([](const QString &) { return QList<QHostAddress>{QHostAddress(QHostAddress::LocalHost)}; },
+                              {QHostAddress(QHostAddress::LocalHost)});
+        VideoProxy proxy;
+        VideoProxy::Limits limits;
+        limits.tunnelPort = server.serverPort();
+        proxy.setLimits(limits);
+        QVERIFY(proxy.listen());
+
+        QNetworkAccessManager network;
+        network.setProxy(QNetworkProxy(QNetworkProxy::HttpProxy, "127.0.0.1", proxy.port()));
+        QNetworkRequest request(QUrl(QString("https://images.example.invalid:%1/a").arg(server.serverPort())));
+        request.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
+        std::unique_ptr<QNetworkReply> reply(network.get(request));
+        QTRY_VERIFY_WITH_TIMEOUT(reply->isFinished(), 10000);
+        QVERIFY2(reply->error() == QNetworkReply::NoError, qPrintable(reply->errorString()));
+        QCOMPARE(reply->readAll(), QByteArray("ok"));
+        QCOMPARE(resolver.asked, QStringList{"images.example.invalid"});
+        QCOMPARE(server.connections, 1);
+    }
+
+    void videoProxyChecksEachHopOfARedirect()
+    {
+        FakeHttpServer server;
+        const QByteArray port = QByteArray::number(server.serverPort());
+        server.redirect("/r", "http://lan.example.invalid:" + port + "/x");
+        server.serve("/x", "local", "text/plain");
+        const QHostAddress local(QHostAddress::LocalHost);
+        FakeResolver resolver(
+            [&local](const QString &host) -> QList<QHostAddress> {
+                if (host == "video.example.invalid")
+                    return {local};
+                if (host == "lan.example.invalid")
+                    return {QHostAddress("192.168.1.5")};
+                return {};
+            },
+            {local});
+        VideoProxy proxy;
+        VideoProxy::Limits limits;
+        limits.httpPort = server.serverPort();
+        proxy.setLimits(limits);
+        QVERIFY(proxy.listen());
+
+        // As FFmpeg asks a proxy: in absolute form, keeping the connection.
+        const QByteArray first = askProxy(proxy, "GET http://video.example.invalid:" + port
+                                                     + "/r HTTP/1.1\r\nUser-Agent: libmpv\r\nRange: bytes=0-\r\n"
+                                                       "Host: video.example.invalid:"
+                                                     + port + "\r\nProxy-Connection: keep-alive\r\n"
+                                                       "Connection: keep-alive, X-Secret\r\nX-Secret: hop\r\n"
+                                                       "connection:x-other\r\nX-OTHER: 1\r\n\r\n");
+        QVERIFY2(first.startsWith("HTTP/1.1 302 "), first.constData());
+        QVERIFY(first.contains("Location: http://lan.example.invalid:" + port + "/x"));
+        QCOMPARE(server.requests.size(), 1);
+        const FakeHttpServer::Request &sent = server.requests.constFirst();
+        QCOMPARE(sent.method, QByteArray("GET"));
+        QCOMPARE(sent.path, QByteArray("/r"));
+        QCOMPARE(sent.headers.value("host"), "video.example.invalid:" + port);
+        QCOMPARE(sent.headers.value("connection"), QByteArray("close"));
+        QCOMPARE(sent.headers.value("user-agent"), QByteArray("libmpv"));
+        QCOMPARE(sent.headers.value("range"), QByteArray("bytes=0-"));
+        QVERIFY(!sent.headers.contains("proxy-connection"));
+        // Nor any header a Connection header names, which is for this hop
+        // alone (RFC 9110 7.6.1).
+        QVERIFY(!sent.headers.contains("x-secret"));
+        QVERIFY(!sent.headers.contains("x-other"));
+
+        // mpv follows the redirect through the proxy too, and that hop, to
+        // the local network, is refused; so is the same server named by its
+        // loopback address.
+        for (const QByteArray &next : {"http://lan.example.invalid:" + port + "/x", "http://127.0.0.1:" + port + "/x"}) {
+            const QByteArray answer = askProxy(proxy, "GET " + next + " HTTP/1.1\r\n\r\n");
+            QVERIFY2(answer.startsWith("HTTP/1.1 403 "), answer.constData());
+        }
+        QCOMPARE(server.requests.size(), 1);
+        QCOMPARE(resolver.asked, QStringList({"video.example.invalid", "lan.example.invalid"}));
+    }
+
+    void videoProxyRefusesWhatItDoesNotTake()
+    {
+        const QHostAddress local(QHostAddress::LocalHost);
+        FakeResolver resolver([&local](const QString &) { return QList<QHostAddress>{local}; }, {local});
+        VideoProxy proxy;
+        VideoProxy::Limits limits;
+        limits.maxHeadBytes = 1024;
+        limits.headTimeoutMs = 300;
+        limits.maxConnections = 3;
+        proxy.setLimits(limits);
+        QVERIFY(proxy.listen());
+
+        const QList<QPair<QByteArray, int>> requests = {
+            // Ports other than the web's own.
+            {"CONNECT video.example.invalid:8443 HTTP/1.1\r\n\r\n", 403},
+            {"CONNECT video.example.invalid:80 HTTP/1.1\r\n\r\n", 403},
+            {"CONNECT video.example.invalid:22 HTTP/1.1\r\n\r\n", 403},
+            {"GET http://video.example.invalid:8080/a HTTP/1.1\r\n\r\n", 403},
+            {"GET http://video.example.invalid:443/a HTTP/1.1\r\n\r\n", 403},
+            // Anything but a plain http URL in absolute form, or a method
+            // other than GET, HEAD and CONNECT.
+            {"GET https://video.example.invalid/a HTTP/1.1\r\n\r\n", 403},
+            {"GET ftp://video.example.invalid/a HTTP/1.1\r\n\r\n", 403},
+            {"GET /a HTTP/1.1\r\nHost: video.example.invalid\r\n\r\n", 403},
+            {"POST http://video.example.invalid/a HTTP/1.1\r\nContent-Length: 0\r\n\r\n", 403},
+            {"OPTIONS * HTTP/1.1\r\n\r\n", 403},
+            // Not HTTP.
+            {"hello\r\n\r\n", 400},
+            {"GET http://video.example.invalid/a HTTP/2\r\n\r\n", 400},
+            {"GET  http://video.example.invalid/a HTTP/1.1\r\n\r\n", 400},
+            {"CONNECT video.example.invalid HTTP/1.1\r\n\r\n", 400},
+            {"CONNECT video.example.invalid:443/a HTTP/1.1\r\n\r\n", 400},
+            {"CONNECT user@video.example.invalid:443 HTTP/1.1\r\n\r\n", 400},
+            {"GET http://video.example.invalid/a HTTP/1.1\r\nBroken\r\n\r\n", 400},
+            {"GET http://video.example.invalid/a HTTP/1.1\r\nX-A: 1\r\n folded\r\n\r\n", 400},
+            {"GET http://video.example.invalid/a HTTP/1.1\r\nX-A: 1\r\r\n\r\n", 400},
+            {"GET http://video.example.invalid/a HTTP/1.1\r\r\n\r\n", 400},
+            {"GET http://video.example.invalid/a HTTP/1.1\nHost: video.example.invalid\r\n\r\n", 400},
+            {"GET http://user:secret@video.example.invalid/a HTTP/1.1\r\n\r\n", 400},
+            {"GET http://video.example.invalid/a HTTP/1.1\r\nContent-Length: 5\r\n\r\nhello", 400},
+            {"GET http://video.example.invalid/a HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n", 400},
+            // A head past the limit, whole or still coming.
+            {"GET http://video.example.invalid/a HTTP/1.1\r\nX-Pad: " + QByteArray(2000, 'a') + "\r\n\r\n", 431},
+            {"GET http://video.example.invalid/a HTTP/1.1\r\nX-Pad: " + QByteArray(2000, 'a'), 431},
+        };
+        for (const auto &[request, status] : requests) {
+            const QByteArray answer = askProxy(proxy, request);
+            QVERIFY2(answer.startsWith("HTTP/1.1 " + QByteArray::number(status) + ' '),
+                     (request.left(80) + " -> " + answer).constData());
+        }
+        // None of them got as far as a lookup.
+        QVERIFY(resolver.asked.isEmpty());
+
+        // A connection that sends nothing, or only part of a request, is
+        // closed once its time is up.
+        ProxyClient silent(proxy.port());
+        ProxyClient partial(proxy.port());
+        partial.send("GET http://video.example.invalid/a HTTP/1.1\r\n");
+        ProxyClient third(proxy.port());
+        QTRY_COMPARE(proxy.connections(), 3);
+        // Past the limit, a connection is turned away at once.
+        QVERIFY(askProxy(proxy, "CONNECT video.example.invalid:443 HTTP/1.1\r\n\r\n").startsWith("HTTP/1.1 503 "));
+        for (ProxyClient *client : {&silent, &partial, &third}) {
+            const QByteArray answer = client->untilClosed();
+            QVERIFY2(answer.startsWith("HTTP/1.1 408 "), answer.constData());
+            QVERIFY(client->closed());
+        }
+        QTRY_COMPARE(proxy.connections(), 0);
+    }
+
+    void videoProxyListensOnLoopbackOnly()
+    {
+        VideoProxy proxy;
+        QVERIFY(proxy.listen());
+        QCOMPARE(proxy.address(), QHostAddress(QHostAddress::LocalHost));
+        QVERIFY(proxy.port() > 0);
+        // Not on this machine's other addresses, nor IPv6's loopback, nor
+        // the rest of 127.0.0.0/8.
+        QList<QHostAddress> others = {QHostAddress("::1"), QHostAddress("127.0.0.2")};
+        for (const QHostAddress &address : QNetworkInterface::allAddresses())
+            if (!address.isLoopback() && !address.isLinkLocal())
+                others << address;
+        for (const QHostAddress &address : std::as_const(others)) {
+            QTcpSocket socket;
+            socket.connectToHost(address, proxy.port());
+            QVERIFY2(!socket.waitForConnected(2000), qPrintable(address.toString()));
+        }
+        QTcpSocket socket;
+        socket.connectToHost(QHostAddress::LocalHost, proxy.port());
+        QVERIFY(socket.waitForConnected(2000));
+    }
+
+    void playRunsMpvConfinedBehindTheProxy()
+    {
+        if (!QFileInfo::exists("/bin/bash"))
+            QSKIP("the stand-in for mpv is a bash script");
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"PATH", "no_proxy", "NO_PROXY", "READSTR_TEST_OUT", "READSTR_TEST_OTHER"});
+        // A port mpv is not to reach, on this machine.
+        QTcpServer other;
+        QVERIFY(other.listen(QHostAddress::LocalHost));
+        // A stand-in for mpv, with bash's builtins alone, since PATH holds
+        // nothing else: it writes down how it was started, tries a
+        // connection of its own, and asks the proxy for this machine on the
+        // port the proxy takes, so only the address can be refused.
+        QFile script(dir.filePath("mpv"));
+        QVERIFY(script.open(QIODevice::WriteOnly));
+        script.write(R"(#!/bin/bash
+printf '%s\n' "$@" > "$READSTR_TEST_OUT.args"
+printf '%s\n' "${no_proxy-unset}" "${NO_PROXY-unset}" "${http_proxy-unset}" > "$READSTR_TEST_OUT.env"
+for a in "$@"; do case $a in --http-proxy=http://127.0.0.1:*) port=${a##*:};; esac; done
+if (exec 3<>"/dev/tcp/127.0.0.1/$READSTR_TEST_OTHER") 2>/dev/null; then echo open; else echo refused; fi > "$READSTR_TEST_OUT.direct"
+exec 3<>"/dev/tcp/127.0.0.1/$port" || exit 3
+printf 'CONNECT 127.0.0.1:443 HTTP/1.1\r\n\r\n' >&3
+while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_TEST_OUT.proxy"
+)");
+        script.close();
+        QVERIFY(script.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        const QString out = dir.filePath("out");
+        qputenv("PATH", dir.path().toUtf8());
+        qputenv("no_proxy", "*");
+        qputenv("NO_PROXY", "*");
+        qputenv("READSTR_TEST_OUT", out.toUtf8());
+        qputenv("READSTR_TEST_OTHER", QByteArray::number(other.serverPort()));
+        const auto lines = [&out](const char *suffix) {
+            QFile file(out + suffix);
+            return file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()).split('\n', Qt::SkipEmptyParts)
+                                                  : QStringList();
+        };
+
+        const auto restore = qScopeGuard([] { VideoPlayer::setConfinementForTests(std::nullopt); });
+        QString o, e;
+        // The run itself needs the kernel's Landlock, which no test can
+        // stand in for.
+        const bool confinable = VideoPlayer::landlockAbi() >= 4;
+        if (confinable) {
+            QCOMPARE(run({"play", "--", "https://video.example.com/a.m3u8"}, o, e), 0);
+            QVERIFY2(e.isEmpty(), qPrintable(e));
+            const QStringList arguments = lines(".args");
+            QCOMPARE(arguments.size(), 8);
+            QVERIFY2(arguments.first().startsWith("--http-proxy=http://127.0.0.1:"), qPrintable(arguments.first()));
+            const QString port = arguments.first().section(':', -1);
+            QCOMPARE(arguments, VideoPlayer::mpvArguments(port.toUShort(), QUrl("https://video.example.com/a.m3u8")));
+            QCOMPARE(arguments.mid(1), QStringList({"--ytdl=no", "--load-unsafe-playlists=no",
+                                                    "--demuxer-lavf-o-append=protocol_whitelist="
+                                                    "http,https,tls,tcp,httpproxy,crypto,data",
+                                                    "--demuxer-lavf-o-append=format_whitelist="
+                                                    "mov,mp4,matroska,webm,hls,dash,mpegts,mp3,aac,ac3,eac3,ogg,"
+                                                    "flac,wav,webvtt",
+                                                    "--stream-lavf-o-append=protocol_whitelist="
+                                                    "http,https,tls,tcp,httpproxy,crypto,data",
+                                                    "--", "https://video.example.com/a.m3u8"}));
+            // no_proxy, which FFmpeg would follow around the proxy, is gone.
+            QCOMPARE(lines(".env"), QStringList({"unset", "unset", "http://127.0.0.1:" + port}));
+            // mpv reached the proxy, which refused this machine for being
+            // this machine, on the port it takes.
+            const QStringList proxied = lines(".proxy");
+            QVERIFY2(proxied.value(0).startsWith("HTTP/1.1 403 "), qPrintable(proxied.join('|')));
+            QVERIFY2(proxied.contains("refused a host on this machine or the local network"),
+                     qPrintable(proxied.join('|')));
+            // And could connect nowhere else.
+            QCOMPARE(lines(".direct"), QStringList{"refused"});
+        }
+
+        // What the window checks, checked again, and mpv's absence named,
+        // whatever this kernel offers.
+        VideoPlayer::setConfinementForTests(true);
+        for (const QString &url : {QString("http://192.168.1.5/a.mp4"), QString("http://localhost/a.mp4")}) {
+            e.clear();
+            QCOMPARE(run({"play", url}, o, e), 1);
+            QVERIFY2(e.contains("local network"), qPrintable(e));
+        }
+        e.clear();
+        QCOMPARE(run({"play", "file:///etc/hostname"}, o, e), 1);
+        QVERIFY2(e.contains("only http and https"), qPrintable(e));
+        e.clear();
+        QCOMPARE(run({"play"}, o, e), 1);
+        QVERIFY(e.contains("takes one URL"));
+        QTemporaryDir empty;
+        qputenv("PATH", empty.path().toUtf8());
+        e.clear();
+        QCOMPARE(run({"play", "--", "https://video.example.com/a.mp4"}, o, e), 1);
+        QVERIFY2(e.contains("mpv is not installed"), qPrintable(e));
+        if (!confinable)
+            QSKIP("this kernel has no Landlock 4 to run mpv confined with");
+    }
+
+    void playRefusesToRunMpvUnconfined()
+    {
+        if (!QFileInfo::exists("/bin/bash"))
+            QSKIP("the stand-in for mpv is a bash script");
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"PATH", "READSTR_TEST_OUT"});
+        QFile script(dir.filePath("mpv"));
+        QVERIFY(script.open(QIODevice::WriteOnly));
+        script.write("#!/bin/bash\n: > \"$READSTR_TEST_OUT\"\n");
+        script.close();
+        QVERIFY(script.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        const QString ran = dir.filePath("ran");
+        qputenv("PATH", dir.path().toUtf8());
+        qputenv("READSTR_TEST_OUT", ran.toUtf8());
+        const auto restore = qScopeGuard([] { VideoPlayer::setConfinementForTests(std::nullopt); });
+        VideoPlayer::setConfinementForTests(false);
+
+        QString o, e;
+        QCOMPARE(run({"play", "--", "https://video.example.com/a.mp4"}, o, e), 1);
+        QVERIFY2(e.contains("cannot keep mpv off the local network"), qPrintable(e));
+        QVERIFY2(e.contains("Landlock"), qPrintable(e));
+        // mpv, there on PATH, was never started.
+        QVERIFY(!QFileInfo::exists(ran));
     }
 
     void thumbnailsFetchDecodeAndCache()

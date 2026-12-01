@@ -119,6 +119,7 @@
   "Cannot play the video: mpv is not installed": "Kan ikke afspille videoen: mpv er ikke installeret",
   "Cannot play the video: mpv did not start": "Kan ikke afspille videoen: mpv startede ikke",
   "Cannot play the video: it is on this machine or the local network": "Kan ikke afspille videoen: den ligger på denne maskine eller det lokale netværk",
+  "Cannot play the video: this system cannot keep mpv off the local network (it needs Linux 6.7 or later with Landlock)": "Kan ikke afspille videoen: dette system kan ikke holde mpv væk fra det lokale netværk (det kræver Linux 6.7 eller nyere med Landlock)",
   "Nostr": "Nostr",
   "A Nostr author's articles and videos": "En Nostr-forfatters artikler og videoer",
   "Refresh incomplete": "Opdatering ufuldstændig",

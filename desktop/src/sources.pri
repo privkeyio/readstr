@@ -50,6 +50,7 @@ HEADERS += \
     $$PWD/theme.h \
     $$PWD/thumbnails.h \
     $$PWD/translator.h \
+    $$PWD/videoproxy.h \
     $$PWD/wipe.h
 
 SOURCES += \
@@ -83,6 +84,7 @@ SOURCES += \
     $$PWD/sync.cpp \
     $$PWD/theme.cpp \
     $$PWD/thumbnails.cpp \
-    $$PWD/translator.cpp
+    $$PWD/translator.cpp \
+    $$PWD/videoproxy.cpp
 
 RESOURCES += $$PWD/resources.qrc
