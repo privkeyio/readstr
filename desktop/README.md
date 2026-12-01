@@ -326,15 +326,37 @@ or https are dropped and keep their text.
 A video shows its description as plain text, its length, and its thumbnail,
 which is fetched only when you open that video (never from the list), from
 the public internet only, and kept in the cache directory. `P` (or the Play
-button, or a click on the thumbnail) plays it in `mpv`, which is started on
-its own with the video's address and no shell; the status bar says when mpv
-is missing or does not start. A video or thumbnail address that names this
-machine or the local network is never used, since someone else's event chose
-it. Nor is a public name that resolves to a local address: readstr looks the
-name up itself and fetches the thumbnail from the address it checked, so a
-second DNS answer cannot redirect it. What mpv plays is not covered: a
-redirect, playlist entry, or HLS segment mpv follows to a local address, or a
-page mpv's yt-dlp fallback reads when the address does not play.
+button, or a click on the thumbnail) plays it in `mpv`, through `readstr play`,
+which is started on its own with the video's address and no shell and keeps
+playing after the window closes; the status bar says when mpv is missing or
+does not start. A video or thumbnail address that names this machine or the
+local network is never used, since someone else's event chose it. Nor is a
+public name that resolves to a local address: readstr looks the name up
+itself and fetches the thumbnail from the address it checked, so a second DNS
+answer cannot redirect it.
+
+The same holds for everything mpv opens while it plays, since the address
+can lead elsewhere: a redirect, a playlist entry, an HLS variant or segment.
+`readstr play` runs a proxy on 127.0.0.1 that mpv's http and https requests
+go through (`--http-proxy`): plain http requests and https `CONNECT`
+tunnels, on any port, each checked as the thumbnails are and
+connected to the address checked. mpv's FFmpeg may open only the protocols
+those requests use (`http`, `https`, and the `tls`, `tcp`, `httpproxy`,
+`crypto`, and `data` under them) and demux only web video and
+audio formats (mp4, WebM, HLS, DASH, MPEG-TS and the like, never `rtsp`,
+`sdp`, or `rtp`), its yt-dlp hook is off (`--ytdl=no`), and `no_proxy` is
+removed from its environment. The whitelisted `tcp`, `tls`, and
+`httpproxy` could still name a host on the local network directly in a
+playlist or manifest, so mpv and whatever it runs are confined with
+Landlock 4 or later (Linux 6.7) to TCP connections to the proxy's port, on
+any address, since Landlock rules name ports only: a listener on that port
+elsewhere on the local network stays reachable, though the port is random.
+Without Landlock, or a readstr built against older kernel headers,
+`readstr play` refuses to run mpv and Play says why in the status bar. These options come after your
+`mpv.conf` and outrank it, but mpv applies auto profiles (`[protocol.*]`,
+`[extension.*]`, and conditional ones) per file over them, and an mpv
+script can change them while the video plays; Landlock still limits TCP
+whatever they change, though not UDP or local sockets.
 
 Readstr asks relay.damus.io, relay.primal.net, nos.lol, and relay.snort.social
 (plus an nprofile's own relay hints when you subscribe), only over `wss://`.
@@ -594,6 +616,7 @@ those that take `--json` print one line of JSON whose shape is stable (below).
 | `readstr filters [--json]` | List the keyword filter rules in the order they apply (add and edit them in the window) |
 | `readstr settings [--json]` | List the settings and their values |
 | `readstr settings set KEY VALUE` | Change a setting, such as `readstr settings set loadRemoteImages true`; a running window picks it up at once |
+| `readstr play [--] URL` | Play an http(s) video in mpv behind the proxy described under Nostr, until mpv exits, refusing without Landlock; what the window's Play runs |
 | `readstr version [--json]`, `readstr --version` | Print the version |
 
 ```sh

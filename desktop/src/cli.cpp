@@ -1,10 +1,13 @@
 #include "cli.h"
 
+#include <QEventLoop>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMap>
+#include <QProcess>
 #include <QSet>
+#include <QStandardPaths>
 #include <algorithm>
 
 #include "discovery.h"
@@ -15,6 +18,7 @@
 #include "settings.h"
 #include "store.h"
 #include "sync.h"
+#include "videoproxy.h"
 
 namespace {
 using Handler = int (*)(const QString &, const QStringList &, QTextStream &, QTextStream &);
@@ -55,6 +59,7 @@ void usage(QTextStream &stream) {
               "       readstr filters [--json]\n"
               "       readstr settings [--json]\n"
               "       readstr settings set KEY VALUE\n"
+              "       readstr play [--] URL\n"
               "       readstr version [--json]\n"
               "       readstr --version\n";
 }
@@ -1084,6 +1089,53 @@ int tags(const QString &command, const QStringList &arguments, QTextStream &out,
     return 0;
 }
 
+// Plays a video in mpv until mpv exits, with mpv's http and https requests
+// going through a VideoProxy, which refuses this machine and the local
+// network, and its other TCP connections held by Landlock to the proxy's
+// port, at any address. The window starts this detached, so the video keeps
+// playing after it closes.
+int play(const QString &command, const QStringList &arguments, QTextStream &, QTextStream &err) {
+    static const QString cannotConfine = QStringLiteral(
+        "this system cannot keep mpv off the local network (it needs Linux 6.7 or later with Landlock)");
+    QStringList rest = arguments;
+    if (!rest.isEmpty() && rest.first() == "--")
+        rest.removeFirst();
+    if (rest.size() != 1)
+        return fail(command, "takes one URL", err);
+    const QUrl url(rest.first());
+    if (!Library::isWebUrl(url))
+        return fail(command, "only http and https URLs can be played", err);
+    if (Fetcher::isLocalHost(url.host()))
+        return fail(command, "refused a host on this machine or the local network", err);
+    // The proxy and mpv's options alone leave tcp, tls and httpproxy free to
+    // name a local host directly, so without Landlock mpv is not run.
+    if (!VideoPlayer::canConfine())
+        return fail(command, cannotConfine, err);
+    const QString mpv = QStandardPaths::findExecutable("mpv");
+    if (mpv.isEmpty())
+        return fail(command, "mpv is not installed", err);
+    VideoProxy proxy;
+    if (!proxy.listen())
+        return fail(command, "could not start the proxy: " + proxy.errorString(), err);
+
+    QProcess player;
+    // mpv talks to the terminal this runs in, if any, and never fills a pipe
+    // nobody reads.
+    player.setProcessChannelMode(QProcess::ForwardedChannels);
+    player.setInputChannelMode(QProcess::ForwardedInputChannel);
+    player.setProcessEnvironment(VideoPlayer::mpvEnvironment(proxy.port(), QProcessEnvironment::systemEnvironment()));
+    if (!VideoPlayer::confineTcpTo(player, proxy.port()))
+        return fail(command, cannotConfine, err);
+    QEventLoop loop;
+    QObject::connect(&player, &QProcess::finished, &loop, &QEventLoop::quit);
+    player.start(mpv, VideoPlayer::mpvArguments(proxy.port(), url));
+    if (!player.waitForStarted(-1))
+        return fail(command, "mpv did not start: " + player.errorString(), err);
+    if (player.state() != QProcess::NotRunning)
+        loop.exec();
+    return player.exitStatus() == QProcess::NormalExit && player.exitCode() == 0 ? 0 : 1;
+}
+
 int help(const QString &, const QStringList &, QTextStream &out, QTextStream &) {
     usage(out);
     return 0;
@@ -1109,6 +1161,7 @@ constexpr Command commands[] = {
     {"sync", sync},
     {"filters", filters},
     {"settings", settings},
+    {"play", play},
     {"version", version},
     {"--version", version},
     {"help", help},

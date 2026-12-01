@@ -213,6 +213,7 @@ readstr search <query>                         readstr refresh [--feed ID]
 readstr unread --json   → {"total":N,"byFeed":{...}}   (bar widget)
 readstr import <file.opml> | export            readstr sync pull|push|status
 readstr skill install                          (bundled agent skill)
+readstr play [--] <url>                        (the window's Play: mpv behind a proxy that refuses local addresses)
 ```
 
 As omafeed does, the README and the bundled skill say that article content is untrusted input.

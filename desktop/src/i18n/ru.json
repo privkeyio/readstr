@@ -135,6 +135,7 @@
   "Cannot play the video: mpv is not installed": "Не удаётся воспроизвести видео: mpv не установлен",
   "Cannot play the video: mpv did not start": "Не удаётся воспроизвести видео: mpv не запустился",
   "Cannot play the video: it is on this machine or the local network": "Не удаётся воспроизвести видео: оно находится на этом компьютере или в локальной сети",
+  "Cannot play the video: this system cannot keep mpv off the local network (it needs Linux 6.7 or later with Landlock)": "Не удаётся воспроизвести видео: эта система не может закрыть mpv доступ к локальной сети (нужен Linux 6.7 или новее с Landlock)",
   "Nostr": "Nostr",
   "A Nostr author's articles and videos": "Статьи и видео автора из Nostr",
   "Refresh incomplete": "Обновление неполное",

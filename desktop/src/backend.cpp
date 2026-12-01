@@ -22,6 +22,7 @@
 #include "qrcode.h"
 #include "sanitizer.h"
 #include "savedviews.h"
+#include "videoproxy.h"
 #include "wipe.h"
 
 // Lives on the worker thread and owns that thread's connection to the
@@ -105,7 +106,7 @@ Backend::Backend(FilePicker *picker, QObject *parent)
       m_images(std::make_unique<Thumbnails>(QStringLiteral("images"), imageLimits())), m_picker(picker) {
     m_openUrl = [](const QUrl &url) { return QDesktopServices::openUrl(url); };
     m_writeClipboard = [](const QString &text) { QGuiApplication::clipboard()->setText(text, QClipboard::Clipboard); };
-    m_launch = &Backend::launchDetached;
+    m_launch = &Backend::launchPlayer;
 
     m_worker = new LibraryWorker;
     m_worker->moveToThread(&m_thread);
@@ -1165,14 +1166,25 @@ void Backend::playVideo() {
         setStatus(tr("Cannot play the video: it is on this machine or the local network"), true);
         return;
     }
-    // "--" ends mpv's options, so no URL can pass for one. mpv still follows
-    // what the URL leads to, redirects and the entries of a playlist or an
-    // HLS stream, to any http(s) host (it refuses local files a network
-    // playlist names). --access-references=no would stop playlists but stops
-    // HLS too, which mpv opens the same way, so checking those hops waits for
-    // a proxy that can tell them apart.
-    const QStringList arguments = {QStringLiteral("--"), url.toString(QUrl::FullyEncoded)};
-    switch (m_launch(QStringLiteral("mpv"), arguments)) {
+    // `readstr play` refuses to run mpv unconfined, and would say so only
+    // on a stderr nobody sees, so the window checks first.
+    if (!VideoPlayer::canConfine()) {
+        setStatus(
+            tr("Cannot play the video: this system cannot keep mpv off the local network (it needs Linux 6.7 or later with Landlock)"),
+            true);
+        return;
+    }
+    // mpv follows what the URL leads to, redirects and the entries of a
+    // playlist or an HLS stream, so the check above is not enough. `readstr
+    // play` runs mpv with its http and https requests going through a proxy
+    // that refuses this machine and the local network, keeps it to the
+    // protocols and formats that go through that proxy, and with Landlock
+    // holds its other TCP connections to the proxy's port, at any address
+    // (see VideoProxy). It stays with mpv, so the video plays
+    // on after the window closes. "--" ends the options, so no URL can pass
+    // for one.
+    const QStringList arguments = {QStringLiteral("play"), QStringLiteral("--"), url.toString(QUrl::FullyEncoded)};
+    switch (m_launch(QCoreApplication::applicationFilePath(), arguments)) {
     case Launch::Started:
         setStatus(tr("Playing %1 in mpv").arg(m_article.title));
         break;
@@ -1185,13 +1197,12 @@ void Backend::playVideo() {
     }
 }
 
-Backend::Launch Backend::launchDetached(const QString &program, const QStringList &arguments) {
-    // QProcess reports a missing program as any other failure to start,
-    // and a missing player deserves its own message.
-    const QString path = QStandardPaths::findExecutable(program);
-    if (path.isEmpty())
+Backend::Launch Backend::launchPlayer(const QString &program, const QStringList &arguments) {
+    // The helper would only fail on its own, out of sight, and a missing
+    // player deserves its own message.
+    if (QStandardPaths::findExecutable(QStringLiteral("mpv")).isEmpty())
         return Launch::Missing;
-    return QProcess::startDetached(path, arguments) ? Launch::Started : Launch::Failed;
+    return QProcess::startDetached(program, arguments) ? Launch::Started : Launch::Failed;
 }
 
 bool Backend::openLink(const QString &link) {

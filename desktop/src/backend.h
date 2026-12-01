@@ -498,11 +498,11 @@ public:
     void setClipboardWriter(std::function<void(const QString &)> writer) { m_writeClipboard = std::move(writer); }
     enum class Launch { Started, Missing, Failed };
     using Launcher = std::function<Launch(const QString &program, const QStringList &arguments)>;
-    // How a video reaches its player; tests replace it.
+    // How a video reaches its player, `readstr play`; tests replace it.
     void setLauncher(Launcher launcher) { m_launch = std::move(launcher); }
-    // Starts `program` from PATH on its own, with no shell, or says that it
-    // is not there.
-    static Launch launchDetached(const QString &program, const QStringList &arguments);
+    // Starts `program` on its own, with no shell, or says that mpv, which it
+    // runs, is not on PATH.
+    static Launch launchPlayer(const QString &program, const QStringList &arguments);
     // Where the sync account's signing key is kept. Without a store, as in
     // tests that do not set one, no key can be kept.
     void setKeyStore(KeyStore *keyStore);

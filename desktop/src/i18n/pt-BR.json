@@ -50,6 +50,7 @@
   "Feed, site, or npub": "Feed, site ou npub",
   "Playing %1 in mpv": "Reproduzindo %1 no mpv",
   "Cannot play the video: mpv did not start": "Não é possível reproduzir o vídeo: o mpv não iniciou",
+  "Cannot play the video: this system cannot keep mpv off the local network (it needs Linux 6.7 or later with Landlock)": "Não é possível reproduzir o vídeo: este sistema não consegue manter o mpv fora da rede local (é preciso ter o Linux 6.7 ou mais recente com Landlock)",
   "Nostr": "Nostr",
   "A Nostr author's articles and videos": "Os artigos e vídeos de um autor do Nostr",
   "Refresh incomplete": "Atualização incompleta",
