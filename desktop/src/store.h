@@ -315,6 +315,8 @@ struct LibraryCounts {
     qint64 lastId = 0;
 };
 
+class StoreQuery;
+
 // The local library in SQLite: feeds, their items with read and starred flags,
 // and categories. Synchronous on purpose: the headless commands use one
 // directly, and the window keeps one on its own thread for reads and another
@@ -712,8 +714,8 @@ private:
     bool clearSyncState();
     // Puts the item `id` in the search index, or puts it there again in
     // place of what it had, with `insert` prepared by prepareIndex().
-    bool indexItem(QSqlQuery &insert, qint64 id, const QString &title, const QString &author, const QString &body);
-    bool prepareIndex(QSqlQuery &insert);
+    bool indexItem(StoreQuery &insert, qint64 id, const QString &title, const QString &author, const QString &body);
+    bool prepareIndex(StoreQuery &insert);
     bool backfillSearchIndex();
     // The rules as saved, compiled once for as long as they stay the same.
     const KeywordFilter::Rules *compiledFilterRules();

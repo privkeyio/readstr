@@ -642,7 +642,10 @@ QString cleanText(const QString &input) {
     QString text;
     text.reserve(input.size());
     for (const QChar character : input) {
-        if (character.category() == QChar::Other_Control)
+        // U+FFFE is no character but a byte-order mark read in the wrong
+        // byte order, so it carries no text; as a space it parts words, as it
+        // does for the search, rather than joining them.
+        if (character.category() == QChar::Other_Control || character == QChar::ByteOrderSwapped)
             text += ' ';
         else if (!isBidiFormat(character))
             text += character;

@@ -1030,6 +1030,10 @@ private slots:
                   "INSERT INTO items (feed_id, guid, title, content, created_at, address)"
                   " VALUES (1, 'nostr', 'Long form', 'See [the page](https://hidden.example.com/needle) on *bees*', 2,"
                   " '30023:abc:d')",
+                  // Reindexed, a title starting with U+FFFE is still read
+                  // as it is, not byte-swapped.
+                  "INSERT INTO items (feed_id, guid, title, created_at) VALUES (1, 'marked',"
+                  " char(65534) || 'Marked row', 3)",
                   "PRAGMA user_version = 6"})
                 QVERIFY2(query.exec(statement), qPrintable(query.lastError().text()));
             query = QSqlQuery();
@@ -1045,6 +1049,7 @@ private slots:
         QCOMPARE(searchTitles(store, "summary"), QStringList{"Kept title"});
         QCOMPARE(searchTitles(store, "bees"), QStringList{"Long form"});
         QCOMPARE(searchTitles(store, "page"), QStringList{"Long form"});
+        QCOMPARE(searchTitles(store, "marked"), QStringList{QChar(0xFFFE) + QString("Marked row")});
         for (const char *address : {"hidden", "needle", "elsewhere", "href", "https"})
             QVERIFY2(searchTitles(store, address).isEmpty(), address);
         // And the new trigger is in place.
@@ -1371,6 +1376,194 @@ private slots:
         // Each marked only its own match read.
         QCOMPARE(store.counts()->unread, 1);
         QCOMPARE(searchTitles(store, "nothing", {0, true}), QStringList{"nothing to see"});
+    }
+
+    // SQLite reads a byte-order mark at the start of UTF-16 text it is given,
+    // so a value starting with U+FFFE was stored byte-swapped and one starting
+    // with U+FEFF lost it. Every text is kept as it came, and found.
+    void storeKeepsTextStartingWithAByteOrderMark_data()
+    {
+        QTest::addColumn<QString>("prefix");
+        QTest::newRow("U+FFFE") << QString(QChar(0xFFFE));
+        QTest::newRow("U+FEFF") << QString(QChar(0xFEFF));
+        QTest::newRow("U+FEFF U+FEFF") << QString(u"\uFEFF\uFEFF");
+        QTest::newRow("U+FFFE U+FEFF") << QString(u"\uFFFE\uFEFF");
+        QTest::newRow("U+FEFF U+FFFE") << QString(u"\uFEFF\uFFFE");
+        QTest::newRow("NUL") << QString(QChar(0));
+    }
+
+    void storeKeepsTextStartingWithAByteOrderMark()
+    {
+        QFETCH(QString, prefix);
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        const qint64 feed =
+            store.addFeed("https://a.example.com/feed", prefix + "Marked feed", prefix + "Marked category");
+        QVERIFY2(feed > 0, qPrintable(store.lastError()));
+        ParsedItem item;
+        item.guid = prefix + "guid";
+        item.url = "https://a.example.com/one";
+        item.title = prefix + "hello world";
+        item.author = prefix + "Grace Hopper";
+        item.summary = prefix + "summary words";
+        item.content = prefix + "<p>quantum body</p>";
+        ParsedItem middle;
+        middle.guid = "middle";
+        middle.title = "mid" + prefix + "dle title";
+        QCOMPARE(store.saveItems(feed, {item, middle}), 2);
+
+        const std::optional<Feed> saved = store.feed(feed);
+        QVERIFY(saved);
+        QCOMPARE(saved->title, prefix + "Marked feed");
+        QCOMPARE(saved->category, prefix + "Marked category");
+        QCOMPARE(rawExec(path, "UPDATE feeds SET title = url"), QString());
+        ParsedFeed details;
+        details.title = prefix + "Renamed";
+        details.description = prefix + "About";
+        QVERIFY2(store.updateFeedDetails(feed, details), qPrintable(store.lastError()));
+        QCOMPARE(store.feed(feed)->title, prefix + "Renamed");
+        QCOMPARE(store.feed(feed)->description, prefix + "About");
+
+        ArticleFilter all;
+        all.limit = 0;
+        const QList<Article> articles = store.articles(all);
+        QCOMPARE(articles.size(), 2);
+        for (const Article &article : articles) {
+            if (article.guid == "middle") {
+                QCOMPARE(article.title, middle.title);
+                continue;
+            }
+            QCOMPARE(article.guid, item.guid);
+            QCOMPARE(article.title, item.title);
+            QCOMPARE(article.author, item.author);
+            QCOMPARE(article.summary, item.summary);
+            QCOMPARE(article.content, item.content);
+            QCOMPARE(article.feedTitle, prefix + "Renamed");
+        }
+        for (const char *word : {"hello", "grace", "quantum", "body"})
+            QVERIFY2(searchTitles(store, word) == QStringList{item.title}, word);
+        QCOMPARE(searchTitles(store, prefix + "hello"), QStringList{item.title});
+        QCOMPARE(searchTitles(store, "middle"), QStringList{});
+        QCOMPARE(searchTitles(store, "mid"), QStringList{middle.title});
+        // The same item again is found by its guid and changes nothing.
+        QCOMPARE(store.saveItems(feed, {item}), 0);
+        QCOMPARE(store.articles(all).size(), 2);
+
+        // Put back after a removal, its rows are bound again as they were.
+        FeedSnapshot snapshot;
+        QVERIFY2(store.removeFeed(feed, &snapshot), qPrintable(store.lastError()));
+        QVERIFY2(store.restoreFeed(snapshot), qPrintable(store.lastError()));
+        QCOMPARE(store.feed(feed)->title, prefix + "Renamed");
+        QCOMPARE(store.feed(feed)->category, prefix + "Marked category");
+        QCOMPARE(searchTitles(store, "hello"), QStringList{item.title});
+        QCOMPARE(store.saveItems(feed, {item, middle}), 0);
+        QCOMPARE(store.articles(all).size(), 2);
+    }
+
+    // SQLite reads a lone UTF-16 surrogate together with the code unit after
+    // it, so a letter was lost and "\uD800hello" was stored as the paired
+    // U+10068 and "ello". Each lone one is kept as U+FFFD instead, whatever
+    // the field, so no letter goes and no such text takes a well-formed
+    // one's place.
+    void storeKeepsTheLetterAfterALoneSurrogate()
+    {
+        QTemporaryDir dir;
+        Store store;
+        QVERIFY2(store.open(dir.path() + "/readstr.db"), qPrintable(store.lastError()));
+        const QString replacement(QChar::ReplacementCharacter);
+        const qint64 feed = store.addFeed("https://a.example.com/feed", QString(QChar(0xD800)) + "Lone title");
+        QVERIFY2(feed > 0, qPrintable(store.lastError()));
+        QCOMPARE(store.feed(feed)->title, replacement + "Lone title");
+
+        ParsedItem lone, paired, low;
+        lone.guid = QString(QChar(0xD800)) + "hello";
+        lone.title = "Lone";
+        paired.guid = QString::fromUcs4(U"\U00010068ello");
+        paired.title = "Paired";
+        low.guid = QString(QChar(0xDC00)) + "x";
+        low.title = "Low";
+        QCOMPARE(store.saveItems(feed, {lone, paired, low}), 3);
+        for (const ParsedItem &item : {lone, paired, low})
+            QVERIFY2(store.saveItems(feed, {item}) == 0, qPrintable(item.title));
+
+        ArticleFilter all;
+        all.limit = 0;
+        QHash<QString, QString> guids;
+        for (const Article &article : store.articles(all))
+            guids.insert(article.title, article.guid);
+        QCOMPARE(guids.size(), 3);
+        QCOMPARE(guids.value("Lone"), replacement + "hello");
+        QCOMPARE(guids.value("Paired"), paired.guid);
+        QCOMPARE(guids.value("Low"), replacement + "x");
+    }
+
+    // Qt's JSON reader drops a raw U+FEFF at the start of a string, so the
+    // store writes it as an escape in every JSON text it keeps.
+    void storeKeepsJsonStringsStartingWithAByteOrderMark()
+    {
+        QTemporaryDir dir;
+        Store store;
+        QVERIFY2(store.open(dir.path() + "/readstr.db"), qPrintable(store.lastError()));
+        const QString mark(QChar(0xFEFF));
+        const qint64 feed = store.addFeed("https://a.example.com/feed", "Feed");
+        QVERIFY2(feed > 0, qPrintable(store.lastError()));
+
+        const QStringList tags{mark + "tag", "plain"};
+        QVERIFY2(store.setFeedTags(feed, tags), qPrintable(store.lastError()));
+        QCOMPARE(store.feed(feed)->tags, tags);
+        // The tag filter binds its tags as JSON too, which SQLite's json_each
+        // reads back with the mark, so the marked tag still lists the item.
+        ParsedItem item;
+        item.guid = "tagged";
+        item.title = "tagged";
+        QCOMPARE(store.saveItems(feed, {item}), 1);
+        ArticleFilter filter;
+        filter.tags = {mark + "tag"};
+        QCOMPARE(titlesOf(store.articles(filter)), QStringList{"tagged"});
+        filter.tags = {"tag"};
+        QCOMPARE(titlesOf(store.articles(filter)), QStringList{});
+        const QStringList relays{mark + "wss://relay.example.com"};
+        QVERIFY2(store.setRelayHints(feed, relays), qPrintable(store.lastError()));
+        QCOMPARE(store.feed(feed)->relayHints, relays);
+
+        const SavedView view{"view", QJsonObject{{"id", "view"}, {"name", mark + "Named"}}, {mark + "skip"}};
+        QVERIFY2(store.transaction([&] { return store.replaceSavedViews({view}); }), qPrintable(store.lastError()));
+        const QList<SavedView> views = store.savedViews();
+        QCOMPARE(views.size(), 1);
+        QCOMPARE(views.at(0).view.value("name").toString(), mark + "Named");
+        QCOMPARE(views.at(0).exclude, view.exclude);
+
+        using namespace KeywordFilter;
+        const QList<Rule> rules{filterRule(mark + "hello world", Target::Title), filterRule(mark, Target::Title)};
+        QVERIFY2(store.setFilterRules(rules), qPrintable(store.lastError()));
+        QStringList dropped;
+        const std::optional<QList<Rule>> kept = store.filterRules(&dropped);
+        QVERIFY2(kept, qPrintable(store.lastError()));
+        QCOMPARE(dropped, QStringList{});
+        QCOMPARE(kept->size(), 2);
+        QCOMPARE(kept->at(0).pattern, mark + "hello world");
+        QCOMPARE(kept->at(1).pattern, mark);
+    }
+
+    // U+FFFE is a byte-order mark read in the wrong byte order, no text: a
+    // feed's fields lose it at the start and are parted by it elsewhere,
+    // as the search parts words there. A U+FEFF stays.
+    void feedTextPartsWordsAtAByteSwappedMark()
+    {
+        QCOMPARE(FeedParser::cleanText(QString(u"\uFFFEhello \uFFFE world mid\uFFFEdle")),
+                 QString("hello world mid dle"));
+        QCOMPARE(FeedParser::cleanText(QString(u"\uFEFFhello")), QString(u"\uFEFFhello"));
+        const QByteArray json = "{\"version\": \"https://jsonfeed.org/version/1.1\", \"title\": \"\\ufffeFeed\","
+                                " \"items\": [{\"id\": \"1\", \"title\": \"\\ufffehello\","
+                                " \"authors\": [{\"name\": \"\\ufffeGrace\"}]}]}";
+        const auto parsed = FeedParser::parse(json, QUrl("https://a.example/"));
+        QVERIFY(parsed);
+        QCOMPARE(parsed->title, QString("Feed"));
+        QCOMPARE(parsed->items.at(0).title, QString("hello"));
+        QCOMPARE(parsed->items.at(0).author, QString("Grace"));
+        QCOMPARE(Store::matchExpression(QString(u"\uFFFEhello")), QString("\"hello\"*"));
     }
 
     // A Nostr long-form article is Markdown, which the reader shows with
