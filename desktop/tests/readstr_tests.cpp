@@ -614,12 +614,15 @@ private:
     QByteArray m_received;
 };
 
-// What the proxy answers `request` with, on a connection of its own.
+// What the proxy answers `request` with, on a connection of its own, which
+// it must then close; if it leaves it open, the answer is marked so that no
+// status matches.
 static QByteArray askProxy(const VideoProxy &proxy, const QByteArray &request)
 {
     ProxyClient client(proxy.port());
     client.send(request);
-    return client.untilClosed();
+    const QByteArray answer = client.untilClosed();
+    return client.closed() ? answer : "(left open) " + answer;
 }
 
 class ReadstrTests : public QObject {
@@ -18633,13 +18636,19 @@ private slots:
             "GET http://video.example.invalid:" + QByteArray::number(server.serverPort()) + "/big HTTP/1.1\r\n\r\n";
 
         // A small receive window, so that what the client has not read stays
-        // with the proxy rather than with the client's kernel.
+        // with the proxy rather than with the client's kernel. It is still a
+        // few of loopback's 64 KB segments, since one smaller than a segment
+        // makes the sender wait a fifth of a second or more each time. Set
+        // once connected, since Qt drops the option while there is no socket.
         const qint64 step = 16 * 1024;
-        const auto open = [&proxy, step](QTcpSocket &socket) {
+        const int window = 256 * 1024;
+        const auto open = [&proxy, step, window](QTcpSocket &socket) {
             socket.setReadBufferSize(step);
-            socket.setSocketOption(QAbstractSocket::ReceiveBufferSizeSocketOption, int(step));
             socket.connectToHost(QHostAddress::LocalHost, proxy.port());
-            return socket.waitForConnected(5000);
+            if (!socket.waitForConnected(5000))
+                return false;
+            socket.setSocketOption(QAbstractSocket::ReceiveBufferSizeSocketOption, window);
+            return true;
         };
 
         // Slow but steady: 16 KiB every 5 milliseconds, some 3 MB a second,
@@ -18666,11 +18675,25 @@ private slots:
         QTRY_COMPARE(proxy.connections(), 0);
 
         // One that stops reading is still closed once the interval passes
-        // without a byte moving.
+        // without a byte moving, though first it is relaying: a 200 and some
+        // of the body arrive before it stops.
         QTcpSocket stalled;
         QVERIFY(open(stalled));
         stalled.write(request);
-        QTRY_COMPARE(proxy.connections(), 1);
+        QByteArray start;
+        QElapsedTimer started;
+        started.start();
+        const auto bodyArrived = [&start] {
+            const qsizetype end = start.indexOf("\r\n\r\n");
+            return end >= 0 && start.size() > end + 4;
+        };
+        while (!bodyArrived() && started.elapsed() < 5000) {
+            QTest::qWait(5);
+            start += stalled.read(step);
+        }
+        QVERIFY2(start.startsWith("HTTP/1.1 200 "), start.left(200).constData());
+        QVERIFY(bodyArrived());
+        QCOMPARE(proxy.connections(), 1);
         QTRY_COMPARE_WITH_TIMEOUT(proxy.connections(), 0, 5000);
     }
 
