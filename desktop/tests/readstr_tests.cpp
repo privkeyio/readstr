@@ -18497,7 +18497,6 @@ private slots:
             {local});
         VideoProxy proxy;
         VideoProxy::Limits limits;
-        limits.tunnelPort = server.serverPort();
         limits.idleTimeoutMs = 300;
         proxy.setLimits(limits);
         QVERIFY(proxy.listen());
@@ -18519,20 +18518,27 @@ private slots:
             {"[::ffff:127.0.0.1]", 403},       {"localhost", 403},                {"router.lan", 403},
             {"printer", 403},
         };
-        for (const auto &[host, status] : refused) {
-            const QByteArray answer = askProxy(proxy, "CONNECT " + host + ':' + port + " HTTP/1.1\r\n\r\n");
-            QVERIFY2(answer.startsWith("HTTP/1.1 " + QByteArray::number(status) + ' '), host + ": " + answer);
+        // Refused whatever the port, since any port is taken.
+        QStringList looked = {"video.example.invalid"};
+        for (const QByteArray &on : {port, QByteArray("443"), QByteArray("8443"), QByteArray("22")}) {
+            for (const auto &[host, status] : refused) {
+                const QByteArray answer = askProxy(proxy, "CONNECT " + host + ':' + on + " HTTP/1.1\r\n\r\n");
+                QVERIFY2(answer.startsWith("HTTP/1.1 " + QByteArray::number(status) + ' '),
+                         host + ':' + on + ": " + answer);
+            }
+            // A name or address refused as it is was never looked up.
+            looked << QStringList{"lan.example.invalid", "loopback.example.invalid", "mixed.example.invalid",
+                                  "nowhere.example.invalid"};
         }
         QCOMPARE(server.requests.size(), 1);
-        // A name or address refused as it is was never looked up.
-        QCOMPARE(resolver.asked, QStringList({"video.example.invalid", "lan.example.invalid",
-                                              "loopback.example.invalid", "mixed.example.invalid",
-                                              "nowhere.example.invalid"}));
+        QCOMPARE(resolver.asked, looked);
 
         // An open tunnel through which nothing passes is closed.
         ProxyClient idle(proxy.port());
         idle.send("CONNECT video.example.invalid:" + port + " HTTP/1.1\r\n\r\n");
-        QVERIFY(idle.waitFor("\r\n\r\n").startsWith("HTTP/1.1 200 "));
+        const QByteArray established = idle.waitFor("\r\n\r\n");
+        QCOMPARE(established, QByteArray("HTTP/1.1 200 Connection established\r\n\r\n"));
+        QVERIFY(!idle.closed());
         idle.send("GET /stall HTTP/1.1\r\n\r\n");
         idle.untilClosed();
         QVERIFY(idle.closed());
@@ -18541,6 +18547,8 @@ private slots:
 
     void videoProxyCarriesHttpsThroughItsTunnel()
     {
+        if (!QSslSocket::supportsSsl())
+            QSKIP("no TLS backend");
         // The way mpv's https goes: TLS inside a CONNECT, verified for the
         // name, which the proxy never sees inside.
         FakeTlsServer server;
@@ -18553,9 +18561,6 @@ private slots:
         FakeResolver resolver([](const QString &) { return QList<QHostAddress>{QHostAddress(QHostAddress::LocalHost)}; },
                               {QHostAddress(QHostAddress::LocalHost)});
         VideoProxy proxy;
-        VideoProxy::Limits limits;
-        limits.tunnelPort = server.serverPort();
-        proxy.setLimits(limits);
         QVERIFY(proxy.listen());
 
         QNetworkAccessManager network;
@@ -18568,6 +18573,105 @@ private slots:
         QCOMPARE(reply->readAll(), QByteArray("ok"));
         QCOMPARE(resolver.asked, QStringList{"images.example.invalid"});
         QCOMPARE(server.connections, 1);
+    }
+
+    void videoProxyTakesAnyPortOfAPublicHost()
+    {
+        // The fake's own port, which the system picks and so is neither 80
+        // nor 443, stands for a public host's https://host:8443/ or
+        // http://host:8080/.
+        FakeHttpServer server;
+        server.serve("/a", "relayed", "text/plain");
+        const QByteArray port = QByteArray::number(server.serverPort());
+        QVERIFY(server.serverPort() != 80 && server.serverPort() != 443);
+        const QHostAddress local(QHostAddress::LocalHost);
+        FakeResolver resolver([&local](const QString &host) -> QList<QHostAddress> {
+            if (host == "video.example.invalid")
+                return {local};
+            return {};
+        }, {local});
+        VideoProxy proxy;
+        QVERIFY(proxy.listen());
+
+        ProxyClient tunnel(proxy.port());
+        tunnel.send("CONNECT video.example.invalid:" + port + " HTTP/1.1\r\n\r\n");
+        const QByteArray established = tunnel.waitFor("\r\n\r\n");
+        QCOMPARE(established, QByteArray("HTTP/1.1 200 Connection established\r\n\r\n"));
+        tunnel.send("GET /a HTTP/1.1\r\nHost: video.example.invalid:" + port + "\r\n\r\n");
+        const QByteArray tunnelled = tunnel.untilClosed();
+        QVERIFY2(tunnelled.endsWith("\r\n\r\nrelayed"), tunnelled.constData());
+
+        const QByteArray plain = askProxy(proxy, "GET http://video.example.invalid:" + port + "/a HTTP/1.1\r\n\r\n");
+        QVERIFY2(plain.startsWith("HTTP/1.1 200 ") && plain.endsWith("\r\n\r\nrelayed"), plain.constData());
+        QCOMPARE(server.requests.size(), 2);
+        // The port stays in the Host header the host is sent.
+        QCOMPARE(server.requests.last().headers.value("host"), "video.example.invalid:" + port);
+        QCOMPARE(resolver.asked, QStringList({"video.example.invalid", "video.example.invalid"}));
+    }
+
+    void videoProxyWaitsForAClientThatKeepsReading()
+    {
+        // The proxy sees a client's progress only when the kernel takes more
+        // of what is queued for it, which on loopback it does every hundred
+        // KB or so; the client's pace makes that a few dozen milliseconds,
+        // far within the interval. The proxy's buffer, though, takes the
+        // client more than the interval to read once the host is done, and
+        // the body is more than that buffer and the kernel's (some 3 MB for
+        // a client that is behind) hold together, so the buffer is full then.
+        const qint64 size = 10 * 1024 * 1024;
+        FakeHttpServer server;
+        server.serve("/big", QByteArray(size, 'v'), "video/mp4");
+        const QHostAddress local(QHostAddress::LocalHost);
+        FakeResolver resolver([&local](const QString &) { return QList<QHostAddress>{local}; }, {local});
+        VideoProxy proxy;
+        VideoProxy::Limits limits;
+        limits.idleTimeoutMs = 500;
+        limits.bufferBytes = 4 * 1024 * 1024;
+        proxy.setLimits(limits);
+        QVERIFY(proxy.listen());
+        const QByteArray request =
+            "GET http://video.example.invalid:" + QByteArray::number(server.serverPort()) + "/big HTTP/1.1\r\n\r\n";
+
+        // A small receive window, so that what the client has not read stays
+        // with the proxy rather than with the client's kernel.
+        const qint64 step = 16 * 1024;
+        const auto open = [&proxy, step](QTcpSocket &socket) {
+            socket.setReadBufferSize(step);
+            socket.setSocketOption(QAbstractSocket::ReceiveBufferSizeSocketOption, int(step));
+            socket.connectToHost(QHostAddress::LocalHost, proxy.port());
+            return socket.waitForConnected(5000);
+        };
+
+        // Slow but steady: 16 KiB every 5 milliseconds, some 3 MB a second,
+        // so the proxy's 4 MiB take more than the interval to drain, yet no
+        // interval passes without a byte.
+        QTcpSocket slow;
+        QVERIFY(open(slow));
+        slow.write(request);
+        QByteArray received;
+        QElapsedTimer clock;
+        clock.start();
+        while (clock.elapsed() < 60000) {
+            QTest::qWait(5);
+            received += slow.read(step);
+            if (slow.state() == QAbstractSocket::UnconnectedState && slow.bytesAvailable() == 0)
+                break;
+        }
+        received += slow.readAll();
+        QVERIFY2(clock.elapsed() > 3 * limits.idleTimeoutMs, qPrintable(QString::number(clock.elapsed())));
+        const qsizetype body = received.indexOf("\r\n\r\n") + 4;
+        QVERIFY(body >= 4);
+        QCOMPARE(received.size() - body, size);
+        QCOMPARE(received.mid(body), QByteArray(size, 'v'));
+        QTRY_COMPARE(proxy.connections(), 0);
+
+        // One that stops reading is still closed once the interval passes
+        // without a byte moving.
+        QTcpSocket stalled;
+        QVERIFY(open(stalled));
+        stalled.write(request);
+        QTRY_COMPARE(proxy.connections(), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(proxy.connections(), 0, 5000);
     }
 
     void videoProxyChecksEachHopOfARedirect()
@@ -18587,9 +18691,6 @@ private slots:
             },
             {local});
         VideoProxy proxy;
-        VideoProxy::Limits limits;
-        limits.httpPort = server.serverPort();
-        proxy.setLimits(limits);
         QVERIFY(proxy.listen());
 
         // As FFmpeg asks a proxy: in absolute form, keeping the connection.
@@ -18641,12 +18742,30 @@ private slots:
         QVERIFY(proxy.listen());
 
         const QList<QPair<QByteArray, int>> requests = {
-            // Ports other than the web's own.
-            {"CONNECT video.example.invalid:8443 HTTP/1.1\r\n\r\n", 403},
-            {"CONNECT video.example.invalid:80 HTTP/1.1\r\n\r\n", 403},
-            {"CONNECT video.example.invalid:22 HTTP/1.1\r\n\r\n", 403},
-            {"GET http://video.example.invalid:8080/a HTTP/1.1\r\n\r\n", 403},
-            {"GET http://video.example.invalid:443/a HTTP/1.1\r\n\r\n", 403},
+            // A port that is not one: out of range, signed, with a leading
+            // zero, with letters, or missing.
+            {"CONNECT video.example.invalid:0 HTTP/1.1\r\n\r\n", 400},
+            {"CONNECT video.example.invalid:65536 HTTP/1.1\r\n\r\n", 400},
+            {"CONNECT video.example.invalid:4294967739 HTTP/1.1\r\n\r\n", 400},
+            {"CONNECT video.example.invalid:0443 HTTP/1.1\r\n\r\n", 400},
+            {"CONNECT video.example.invalid:+443 HTTP/1.1\r\n\r\n", 400},
+            {"CONNECT video.example.invalid:-1 HTTP/1.1\r\n\r\n", 400},
+            {"CONNECT video.example.invalid:443a HTTP/1.1\r\n\r\n", 400},
+            {"CONNECT video.example.invalid:0x1bb HTTP/1.1\r\n\r\n", 400},
+            {"CONNECT video.example.invalid: HTTP/1.1\r\n\r\n", 400},
+            {"CONNECT video.example.invalid:443:443 HTTP/1.1\r\n\r\n", 400},
+            {"CONNECT [2001:db8::1]:0 HTTP/1.1\r\n\r\n", 400},
+            {"CONNECT [2001:db8::1] HTTP/1.1\r\n\r\n", 400},
+            {"CONNECT [2001:db8::1]443 HTTP/1.1\r\n\r\n", 400},
+            {"CONNECT 2001:db8::1:443 HTTP/1.1\r\n\r\n", 400},
+            {"GET http://video.example.invalid:0/a HTTP/1.1\r\n\r\n", 400},
+            {"GET http://video.example.invalid:65536/a HTTP/1.1\r\n\r\n", 400},
+            {"GET http://video.example.invalid:080/a HTTP/1.1\r\n\r\n", 400},
+            {"GET http://video.example.invalid:+80/a HTTP/1.1\r\n\r\n", 400},
+            {"GET http://video.example.invalid:8a/a HTTP/1.1\r\n\r\n", 400},
+            {"GET http://video.example.invalid:/a HTTP/1.1\r\n\r\n", 400},
+            {"GET http://video.example.invalid:?a HTTP/1.1\r\n\r\n", 400},
+            {"GET http://[2001:db8::1]:0/a HTTP/1.1\r\n\r\n", 400},
             // Anything but a plain http URL in absolute form, or a method
             // other than GET, HEAD and CONNECT.
             {"GET https://video.example.invalid/a HTTP/1.1\r\n\r\n", 403},
@@ -18738,14 +18857,19 @@ private slots:
         if (!QFileInfo::exists("/bin/bash"))
             QSKIP("the stand-in for mpv is a bash script");
         QTemporaryDir dir;
-        const EnvironmentGuard guard({"PATH", "no_proxy", "NO_PROXY", "READSTR_TEST_OUT", "READSTR_TEST_OTHER"});
+        const EnvironmentGuard guard(
+            {"PATH", "no_proxy", "NO_PROXY", "READSTR_TEST_OUT", "READSTR_TEST_OTHER", "BASH_ENV", "ENV"});
+        // A startup file bash would read first could end the stand-in early
+        // and leave nothing behind for the checks to find.
+        qunsetenv("BASH_ENV");
+        qunsetenv("ENV");
         // A port mpv is not to reach, on this machine.
         QTcpServer other;
         QVERIFY(other.listen(QHostAddress::LocalHost));
         // A stand-in for mpv, with bash's builtins alone, since PATH holds
         // nothing else: it writes down how it was started, tries a
-        // connection of its own, and asks the proxy for this machine on the
-        // port the proxy takes, so only the address can be refused.
+        // connection of its own, and asks the proxy for this machine, which
+        // only the address can be refused for, since any port is taken.
         QFile script(dir.filePath("mpv"));
         QVERIFY(script.open(QIODevice::WriteOnly));
         script.write(R"(#!/bin/bash
@@ -18833,7 +18957,11 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         if (!QFileInfo::exists("/bin/bash"))
             QSKIP("the stand-in for mpv is a bash script");
         QTemporaryDir dir;
-        const EnvironmentGuard guard({"PATH", "READSTR_TEST_OUT"});
+        const EnvironmentGuard guard({"PATH", "READSTR_TEST_OUT", "BASH_ENV", "ENV"});
+        // A startup file bash would read first could end the stand-in before
+        // it leaves its mark, and so hide that mpv was started.
+        qunsetenv("BASH_ENV");
+        qunsetenv("ENV");
         QFile script(dir.filePath("mpv"));
         QVERIFY(script.open(QIODevice::WriteOnly));
         script.write("#!/bin/bash\n: > \"$READSTR_TEST_OUT\"\n");

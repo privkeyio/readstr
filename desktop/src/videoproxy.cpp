@@ -66,6 +66,27 @@ bool hasControl(const QByteArray &text) {
     return false;
 }
 
+// The port `authority` (host:port, or [IPv6]:port) names: 0 when it names
+// none, and -1 when what follows its colon is not a port. A port is the
+// digits of a number from 1 to 65535 alone, without a sign, white space or a
+// leading zero, so no two spellings name the same port.
+int authorityPort(const QByteArray &authority) {
+    const qsizetype bracket = authority.startsWith('[') ? authority.indexOf(']') : 0;
+    if (bracket < 0)
+        return -1;
+    const qsizetype colon = authority.indexOf(':', bracket);
+    if (colon < 0)
+        return bracket > 0 && bracket != authority.size() - 1 ? -1 : 0;
+    const QByteArray digits = authority.mid(colon + 1);
+    if (digits.isEmpty() || digits.size() > 5 || digits.front() == '0')
+        return -1;
+    for (const char c : digits)
+        if (c < '0' || c > '9')
+            return -1;
+    const int port = digits.toInt();
+    return port <= 65535 ? port : -1;
+}
+
 // Headers about this hop alone, which are not sent on: the client's to the
 // proxy, and the ones the proxy sets itself.
 bool isHopHeader(const QByteArray &name) {
@@ -89,8 +110,10 @@ public:
         connect(&m_timer, &QTimer::timeout, this, &Connection::timedOut);
         connect(m_client, &QTcpSocket::readyRead, this, &Connection::clientReadable);
         connect(m_client, &QTcpSocket::bytesWritten, this, [this] {
-            if (m_state == State::Relaying)
+            if (m_state == State::Relaying) {
+                moved();
                 pump(m_upstream, m_client);
+            }
         });
         connect(m_client, &QTcpSocket::disconnected, this, &Connection::finish);
         connect(m_client, &QTcpSocket::errorOccurred, this, [this](QAbstractSocket::SocketError error) {
@@ -186,11 +209,13 @@ private:
         // host:port, with an IPv6 address in brackets, as an https URL's
         // authority is.
         const QUrl url = QUrl::fromEncoded("https://" + target + '/', QUrl::StrictMode);
-        if (!url.isValid() || url.host().isEmpty() || url.port() < 1 || !url.userInfo().isEmpty()
+        const int port = authorityPort(target);
+        if (!url.isValid() || url.host().isEmpty() || port < 1 || url.port() != port || !url.userInfo().isEmpty()
             || url.path() != QLatin1String("/") || target.contains('/') || target.contains('@'))
             return refuse(400, "CONNECT needs a host and a port");
-        if (url.port() != m_limits.tunnelPort)
-            return refuse(403, "only port " + QByteArray::number(m_limits.tunnelPort) + " is taken for CONNECT");
+        // Any port, since what makes a host safe to reach is its address,
+        // checked below, and video is served on ports other than 443 too.
+        m_port = quint16(port);
         m_tunnel = true;
         check(url);
     }
@@ -202,8 +227,6 @@ private:
         const QUrl url = QUrl::fromEncoded(target, QUrl::StrictMode);
         if (!url.isValid() || url.host().isEmpty() || !url.userInfo().isEmpty() || url.hasFragment())
             return refuse(400, "the request's URL is not valid");
-        if (url.port(80) != m_limits.httpPort)
-            return refuse(403, "only port " + QByteArray::number(m_limits.httpPort) + " is taken for http");
         for (const auto &[name, value] : headers) {
             const QByteArray lower = name.toLower();
             // The body would go nowhere: nothing but the head is sent on.
@@ -218,14 +241,19 @@ private:
                     return i;
             return target.size();
         }();
+        // Any port, as for CONNECT, but spelled as one.
+        const int port = authorityPort(target.mid(7, authorityEnd - 7));
+        if (port < 0 || url.port(80) != (port == 0 ? 80 : port))
+            return refuse(400, "the request's URL is not valid");
+        m_port = port == 0 ? 80 : quint16(port);
         QByteArray path = target.mid(authorityEnd);
         if (!path.startsWith('/'))
             path.prepend('/');
         QByteArray host = url.host(QUrl::FullyEncoded).toLatin1();
         if (host.contains(':'))
             host = '[' + host + ']';
-        if (url.port(80) != 80)
-            host += ':' + QByteArray::number(url.port());
+        if (m_port != 80)
+            host += ':' + QByteArray::number(m_port);
 
         // A Connection header names more headers that are for this hop alone
         // (RFC 9110 7.6.1), which go no further than the hop headers do.
@@ -246,7 +274,6 @@ private:
 
     void check(const QUrl &url) {
         const QString host = url.host();
-        m_port = m_tunnel ? m_limits.tunnelPort : m_limits.httpPort;
         if (Fetcher::isLocalHost(host) || Fetcher::isHomeNetworkName(host))
             return refuse(403, "refused a host on this machine or the local network");
         m_timer.start(m_limits.connectTimeoutMs);
@@ -294,7 +321,10 @@ private:
                 pump(m_upstream, m_client);
         });
         connect(m_upstream, &QTcpSocket::bytesWritten, this, [this] {
-            if (m_state == State::Relaying && m_tunnel)
+            if (m_state != State::Relaying)
+                return;
+            moved();
+            if (m_tunnel)
                 pump(m_client, m_upstream);
         });
         connect(m_upstream, &QTcpSocket::disconnected, this, &Connection::upstreamClosed);
@@ -330,11 +360,17 @@ private:
             if (chunk.isEmpty())
                 break;
             to->write(chunk);
-            m_timer.start(m_limits.idleTimeoutMs);
+            moved();
         }
         if (m_upstreamClosed && from == m_upstream && from->bytesAvailable() == 0)
             m_client->disconnectFromHost();
     }
+
+    // A byte moved, read from one side or written to the other, so the idle
+    // interval starts again: a client still taking what is queued for it,
+    // however slowly, is not idle, while one that takes nothing still
+    // expires once the whole interval passes.
+    void moved() { m_timer.start(m_limits.idleTimeoutMs); }
 
     void upstreamClosed() {
         if (m_state != State::Relaying)

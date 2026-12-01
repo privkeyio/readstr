@@ -1089,9 +1089,11 @@ int tags(const QString &command, const QStringList &arguments, QTextStream &out,
     return 0;
 }
 
-// Plays a video in mpv until mpv exits, with every connection mpv makes going
-// through a VideoProxy, which refuses this machine and the local network. The
-// window starts this detached, so the video keeps playing after it closes.
+// Plays a video in mpv until mpv exits, with mpv's http and https requests
+// going through a VideoProxy, which refuses this machine and the local
+// network, and its other TCP connections held by Landlock to the proxy's
+// port, at any address. The window starts this detached, so the video keeps
+// playing after it closes.
 int play(const QString &command, const QStringList &arguments, QTextStream &, QTextStream &err) {
     static const QString cannotConfine = QStringLiteral(
         "this system cannot keep mpv off the local network (it needs Linux 6.7 or later with Landlock)");

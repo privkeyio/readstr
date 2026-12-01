@@ -22,7 +22,7 @@
 //   on to the host in origin form with "Connection: close", so the next
 //   request, which may be for another host, comes on a new connection and is
 //   checked again; and
-// - CONNECT host:443, for https, answered by a tunnel through which the TLS
+// - CONNECT host:port, for https, answered by a tunnel through which the TLS
 //   is mpv's own. A redirect to a new host, or a segment on another one, is
 //   a new CONNECT, and so a new check.
 //
@@ -30,10 +30,12 @@
 // name or literal address (Fetcher::isLocalHost, isHomeNetworkName), then
 // looked up, every address it resolves to having to be public. The
 // connection then goes to one of those checked addresses, never to the name,
-// so a second answer to the same name (DNS rebinding) cannot move it. Only
-// the web's own ports are taken (80 for http, 443 for CONNECT), so a URL
-// cannot reach a service that is not a web server; everything else is
-// refused with 403, and a request that is not HTTP with 400.
+// so a second answer to the same name (DNS rebinding) cannot move it. Any
+// port from 1 to 65535 is taken, for http and CONNECT alike, since a public
+// host serves video on other ports than 80 and 443 too, and the address, not
+// the port, is what keeps the local network out. A host that fails the check
+// is refused with 403, and a request that is not HTTP, a malformed port among
+// them, with 400.
 //
 // It holds few connections, a small request head that must arrive quickly,
 // and little data in memory: it reads from one side only as fast as the
@@ -51,15 +53,12 @@ public:
         int headTimeoutMs = 10 * 1000;
         // The lookup and the connection to the host, together.
         int connectTimeoutMs = 30 * 1000;
-        // How long an open relay may go without a byte either way. Long,
-        // since a paused video's stream rests until mpv's cache wants more.
+        // How long an open relay may go without a byte moving either way,
+        // read from one side or taken by the other. Long, since a paused
+        // video's stream rests until mpv's cache wants more.
         int idleTimeoutMs = 10 * 60 * 1000;
         // The most each direction holds in memory.
         qint64 bufferBytes = 256 * 1024;
-        // The ports taken for plain http and for CONNECT; only tests, whose
-        // servers have their own ports, change them.
-        quint16 httpPort = 80;
-        quint16 tunnelPort = 443;
     };
 
     explicit VideoProxy(QObject *parent = nullptr);

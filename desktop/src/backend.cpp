@@ -1176,10 +1176,11 @@ void Backend::playVideo() {
     }
     // mpv follows what the URL leads to, redirects and the entries of a
     // playlist or an HLS stream, so the check above is not enough. `readstr
-    // play` runs mpv with every hop going through a proxy that refuses this
-    // machine and the local network, keeps it to the protocols and formats
-    // that go through that proxy, and with Landlock lets it connect to
-    // nothing else (see VideoProxy). It stays with mpv, so the video plays
+    // play` runs mpv with its http and https requests going through a proxy
+    // that refuses this machine and the local network, keeps it to the
+    // protocols and formats that go through that proxy, and with Landlock
+    // holds its other TCP connections to the proxy's port, at any address
+    // (see VideoProxy). It stays with mpv, so the video plays
     // on after the window closes. "--" ends the options, so no URL can pass
     // for one.
     const QStringList arguments = {QStringLiteral("play"), QStringLiteral("--"), url.toString(QUrl::FullyEncoded)};

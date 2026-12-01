@@ -339,7 +339,7 @@ The same holds for everything mpv opens while it plays, since the address
 can lead elsewhere: a redirect, a playlist entry, an HLS variant or segment.
 `readstr play` runs a proxy on 127.0.0.1 that mpv's http and https requests
 go through (`--http-proxy`): plain http requests and https `CONNECT`
-tunnels, on ports 80 and 443 only, each checked as the thumbnails are and
+tunnels, on any port, each checked as the thumbnails are and
 connected to the address checked. mpv's FFmpeg may open only the protocols
 those requests use (`http`, `https`, and the `tls`, `tcp`, `httpproxy`,
 `crypto`, and `data` under them) and demux only web video and
