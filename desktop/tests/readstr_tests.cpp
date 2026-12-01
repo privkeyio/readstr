@@ -1468,6 +1468,14 @@ private slots:
             QVERIFY2(Store::matchExpression(none).isEmpty(), qPrintable(none));
         QCOMPARE(Store::matchExpression("rust " + vowel + " async"), QString("\"rust\" \"async\"*"));
         QCOMPARE(Store::matchExpression("rust " + vedic), QString("\"rust\"*"));
+        // The tokenizer keeps private-use characters in words, so a term
+        // whose only word character is one is still searched for, and a lone
+        // one is a one-character word, matched whole.
+        const QString privateUse(QChar(0xE000));
+        QCOMPARE(Store::matchExpression(privateUse), "\"" + privateUse + "\"");
+        QCOMPARE(Store::matchExpression(vowel + privateUse), "\"" + vowel + privateUse + "\"");
+        QCOMPARE(Store::matchExpression(privateUse + QChar(0xE001)), "\"" + privateUse + QChar(0xE001) + "\"*");
+        QCOMPARE(Store::matchExpression("ab" + privateUse), "\"ab" + privateUse + "\"*");
         // The tokenizer reads "c" and then a separator, so the last word is
         // one letter and is matched whole.
         QCOMPARE(Store::matchExpression("c" + vowel), "\"c" + vowel + "\"");
@@ -1495,13 +1503,16 @@ private slots:
         ParsedItem later;
         later.guid = "later";
         later.title = QString("ab") + QChar(0xA7C0) + "cd and \U00030000";
-        QCOMPARE(store.saveItems(feed, {plain, squared, later}), 3);
+        ParsedItem privateItem;
+        privateItem.guid = "private";
+        privateItem.title = "icon " + privateUse + " here";
+        QCOMPARE(store.saveItems(feed, {plain, squared, later, privateItem}), 4);
         const auto sorted = [&store](const QString &query) {
             QStringList titles = searchTitles(store, query);
             titles.sort();
             return titles;
         };
-        QStringList all{plain.title, squared.title, later.title};
+        QStringList all{plain.title, squared.title, later.title, privateItem.title};
         all.sort();
         QCOMPARE(sorted("hello²"), QStringList{squared.title});
         QCOMPARE(sorted("hello² there"), QStringList{squared.title});
@@ -1509,16 +1520,21 @@ private slots:
         QCOMPARE(sorted(QString("ab") + QChar(0xA7C0)), QStringList{later.title});
         QCOMPARE(sorted("\U00030000"), QStringList{later.title});
         QCOMPARE(sorted("world " + vowel), QStringList{plain.title});
+        QCOMPARE(sorted(vowel + privateUse), QStringList{privateItem.title});
+        QCOMPARE(sorted(privateUse), QStringList{privateItem.title});
         // A query of only dropped terms is no search, as an empty box is.
         QCOMPARE(sorted(vowel), all);
         QCOMPARE(sorted(vedic + " " + vowel), all);
 
-        // Every character Qt calls a letter or digit, against the tokenizer
-        // itself: between two letters it either stays in their word or parts
-        // it, and a term of it alone is kept exactly when it stays. Every
-        // mark between two letters, likewise, leaves a last word of two
-        // letters, matched as a prefix, exactly when it stays. A newer
-        // SQLite or Qt that classifies one differently fails here.
+        // Every character Qt calls a letter or digit, and the private-use
+        // characters of the BMP with a sample of the two private-use planes
+        // (all of them would double the run for no new kind of character),
+        // against the tokenizer itself: between two letters it either stays
+        // in their word or parts it, and a term of it alone is kept exactly
+        // when it stays. Every mark between two letters, likewise, leaves a
+        // last word of two letters, matched as a prefix, exactly when it
+        // stays. A newer SQLite or Qt that classifies one differently fails
+        // here.
         const auto removeTokenizer = qScopeGuard([] { QSqlDatabase::removeDatabase("tokenizer"); });
         {
             QSqlDatabase raw = QSqlDatabase::addDatabase("QSQLITE", "tokenizer");
@@ -1533,7 +1549,10 @@ private slots:
             const auto betweenLetters = [&character](uint point) { return "a" + character(point) + "b"; };
             QList<uint> lettersAndDigits, marks;
             for (uint point = 0; point <= QChar::LastValidCodePoint; ++point) {
-                if (QChar::isSurrogate(point) || !(QChar::isLetterOrNumber(point) || QChar::isMark(point)))
+                const bool sampledPrivateUse = QChar::category(point) == QChar::Other_PrivateUse &&
+                                               (point <= 0xFFFF || (point & 0xFFF) == 0 || (point & 0xFFFF) == 0xFFFD);
+                if (QChar::isSurrogate(point) ||
+                    !(QChar::isLetterOrNumber(point) || QChar::isMark(point) || sampledPrivateUse))
                     continue;
                 (QChar::isMark(point) ? marks : lettersAndDigits) << point;
                 query.addBindValue(qint64(point));

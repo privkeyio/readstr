@@ -387,15 +387,18 @@ QString filterBody(const QString &summary, const QString &content, const QString
 // letters and digits assigned since then in words as well. Of what Qt calls
 // a letter or digit, only these differ: Unicode 6.1 called them spacing
 // marks, which the tokenizer reads as separators, and later versions letters
-// (the New Tai Lue vowel signs and two Vedic signs). The test
-// searchTermsFollowTheTokenizer checks every code point against SQLite's own
-// tokenizer, so a newer SQLite or Qt that classifies one differently fails
-// there.
+// (the New Tai Lue vowel signs and two Vedic signs). The tokenizer also keeps
+// private-use characters in words, which Qt calls neither letters nor digits;
+// fonts draw icons and unencoded scripts with them, and a term of only those
+// dropped as punctuation would turn the search into no search at all. The
+// test searchTermsFollowTheTokenizer checks every code point against SQLite's
+// own tokenizer, so a newer SQLite or Qt that classifies one differently
+// fails there.
 bool isWordCharacter(uint point) {
     if ((point >= 0x19B0 && point <= 0x19C0) || point == 0x19C8 || point == 0x19C9 || point == 0x1CF2 ||
         point == 0x1CF3)
         return false;
-    return QChar::isLetterOrNumber(point);
+    return QChar::isLetterOrNumber(point) || QChar::category(point) == QChar::Other_PrivateUse;
 }
 
 // Whether unicode61 keeps a combining mark inside the word around it rather
