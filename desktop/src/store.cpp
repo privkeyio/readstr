@@ -33,6 +33,47 @@
 #include "sanitizer.h"
 #include "sync.h"
 
+// Qt binds a QString with sqlite3_bind_text16, and SQLite takes a U+FEFF or
+// U+FFFE at the start of such text for a byte-order mark: it drops a U+FEFF,
+// and reads everything after a U+FFFE byte-swapped, stored as gibberish no
+// search finds. Text starting with either is bound behind one more U+FEFF in
+// this machine's byte order, which SQLite drops, so it is stored exactly as
+// it came from a feed, a relay, a file or the user. SQLite's UTF-16 reader
+// also joins a lone surrogate with the code unit after it, swallowing a
+// letter and making "\uD800x" and "\uDC00x" the same guid, so each one is
+// bound as U+FFFD, as KeywordFilter::wellFormed() gives it to the rules;
+// that comes first, so the mark is looked for in the text as bound. Every
+// query of the store is a StoreQuery, so no bind can miss either.
+class StoreQuery : public QSqlQuery {
+public:
+    using QSqlQuery::QSqlQuery;
+
+    void addBindValue(const QVariant &value, QSql::ParamType type = QSql::In) {
+        QSqlQuery::addBindValue(bindable(value), type);
+    }
+    void bindValue(int position, const QVariant &value, QSql::ParamType type = QSql::In) {
+        QSqlQuery::bindValue(position, bindable(value), type);
+    }
+    void bindValue(const QString &placeholder, const QVariant &value, QSql::ParamType type = QSql::In) {
+        QSqlQuery::bindValue(placeholder, bindable(value), type);
+    }
+
+private:
+    static QVariant bindable(const QVariant &value) {
+        if (value.typeId() != QMetaType::QString)
+            return value;
+        const QString original = value.toString();
+        // Shares the original's data unless a surrogate was replaced; if
+        // none was, the value goes on as it came, so a NULL stays NULL.
+        const QString text = KeywordFilter::wellFormed(original);
+        const bool startsWithMark =
+            !text.isEmpty() && (text.front() == QChar::ByteOrderMark || text.front() == QChar::ByteOrderSwapped);
+        if (startsWithMark)
+            return QString(QChar::ByteOrderMark) + text;
+        return text.constData() == original.constData() ? value : QVariant(text);
+    }
+};
+
 namespace {
 // Each entry moves the schema up one version (PRAGMA user_version), inside a
 // transaction. Append new ones; never edit a shipped one. Feed and item ids
@@ -460,7 +501,7 @@ const char feedColumns[] =
     " f.tags, c.color, c.icon, f.category_id, f.tags_edit, f.category_edit, c.style_edit"
     " FROM feeds f LEFT JOIN categories c ON c.id = f.category_id";
 
-Feed feedFrom(const QSqlQuery &query) {
+Feed feedFrom(const StoreQuery &query) {
     Feed feed;
     feed.id = query.value(0).toLongLong();
     feed.url = query.value(1).toString();
@@ -495,7 +536,7 @@ QVariant timestamp(const QDateTime &time) {
 }
 
 QByteArray sqliteVersion(const QSqlDatabase &db) {
-    QSqlQuery query(db);
+    StoreQuery query(db);
     return query.exec(QStringLiteral("SELECT sqlite_version()")) && query.next() ? query.value(0).toByteArray()
                                                                               : QByteArrayLiteral("unknown version");
 }
@@ -505,11 +546,21 @@ QVariant text(const QString &value) {
     return value.isEmpty() ? QVariant(QMetaType::fromType<QString>()) : QVariant(value);
 }
 
+// `document` as the store keeps it. Qt's JSON reader drops a raw U+FEFF at
+// the start of a string, so a tag, a rule's pattern or a view's name would
+// lose it when read back; written as an escape, it stays. Outside a string
+// JSON has no such bytes, so every one is a string's.
+QString jsonText(const QJsonDocument &document) {
+    QByteArray json = document.toJson(QJsonDocument::Compact);
+    json.replace("\xEF\xBB\xBF", "\\ufeff");
+    return QString::fromUtf8(json);
+}
+
 // NULL for none, otherwise a JSON array.
 QVariant jsonList(const QStringList &values) {
     if (values.isEmpty())
         return QVariant(QMetaType::fromType<QString>());
-    return QString::fromUtf8(QJsonDocument(QJsonArray::fromStringList(values)).toJson(QJsonDocument::Compact));
+    return jsonText(QJsonDocument(QJsonArray::fromStringList(values)));
 }
 }
 
@@ -592,7 +643,7 @@ bool Store::open(const QString &path) {
     if (!m_db.open())
         return fail(QStringLiteral("cannot open %1: %2").arg(path, m_db.lastError().text()));
 
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     // The window and the headless commands may use the database at the same
     // time; WAL lets one read while the other writes, and the busy timeout
     // waits out a short write instead of failing.
@@ -638,7 +689,7 @@ bool Store::open(const QString &path) {
 }
 
 int Store::schemaVersion() {
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     return query.exec(QStringLiteral("PRAGMA user_version")) && query.next() ? query.value(0).toInt() : -1;
 }
 
@@ -646,12 +697,12 @@ bool Store::begin() {
     // IMMEDIATE takes the write lock up front, so what a transaction reads
     // cannot go stale before it writes (SQLITE_BUSY_SNAPSHOT under WAL); a
     // writer in another process is waited out by the busy timeout.
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     return query.exec(QStringLiteral("BEGIN IMMEDIATE")) || fail(query.lastError().text());
 }
 
 bool Store::commit() {
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     if (query.exec(QStringLiteral("COMMIT")))
         return true;
     const QString message = query.lastError().text();
@@ -659,7 +710,7 @@ bool Store::commit() {
     return fail(message);
 }
 
-void Store::rollback() { QSqlQuery(m_db).exec(QStringLiteral("ROLLBACK")); }
+void Store::rollback() { StoreQuery(m_db).exec(QStringLiteral("ROLLBACK")); }
 
 bool Store::transaction(const std::function<bool()> &work) {
     if (!begin())
@@ -699,7 +750,7 @@ bool Store::migrate() {
                         .arg(current)
                         .arg(migrations.size()));
     }
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     for (int version = current; version < migrations.size(); ++version) {
         for (const QString &statement : migrations.at(version)) {
             if (!query.exec(statement)) {
@@ -722,23 +773,28 @@ bool Store::migrate() {
     return commit();
 }
 
-bool Store::prepareIndex(QSqlQuery &insert) {
+bool Store::prepareIndex(StoreQuery &insert) {
     return insert.prepare(QStringLiteral("INSERT OR REPLACE INTO items_fts (rowid, title, author, body)"
                                          " VALUES (?, ?, ?, ?)"))
            || fail(insert.lastError().text());
 }
 
-bool Store::indexItem(QSqlQuery &insert, qint64 id, const QString &title, const QString &author,
+bool Store::indexItem(StoreQuery &insert, qint64 id, const QString &title, const QString &author,
                       const QString &body) {
+    // The tokenizer keeps U+FFFE in a word, so "\uFFFEhello" would never be
+    // found as "hello"; it parts words here as FeedParser::cleanText() parts
+    // them in every search, for text that never went through it (an
+    // article's content, or a row stored before cleanText() did so).
+    const auto words = [](QString text) { return text.replace(QChar::ByteOrderSwapped, QLatin1Char(' ')); };
     insert.addBindValue(id);
-    insert.addBindValue(title);
-    insert.addBindValue(author);
-    insert.addBindValue(body);
+    insert.addBindValue(words(title));
+    insert.addBindValue(words(author));
+    insert.addBindValue(words(body));
     return insert.exec() || fail(insert.lastError().text());
 }
 
 bool Store::backfillSearchIndex() {
-    QSqlQuery items(m_db), insert(m_db);
+    StoreQuery items(m_db), insert(m_db);
     items.setForwardOnly(true);
     if (!prepareIndex(insert))
         return false;
@@ -852,7 +908,7 @@ QString Store::urlKey(const QString &url) {
 QList<Feed> Store::feeds() {
     m_error.clear();
     QList<Feed> result;
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     if (!query.exec(QString::fromLatin1(feedColumns) + " ORDER BY lower(f.title), f.id")) {
         fail(query.lastError().text());
         return result;
@@ -867,7 +923,7 @@ QList<Feed> Store::feeds() {
 }
 
 std::optional<Feed> Store::feed(qint64 id) {
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     query.prepare(QString::fromLatin1(feedColumns) + " WHERE f.id = ?");
     query.addBindValue(id);
     if (!query.exec()) {
@@ -885,7 +941,7 @@ qint64 Store::categoryId(const QString &name) {
     const QString trimmed = name.trimmed();
     if (trimmed.isEmpty())
         return 0;
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     query.prepare(QStringLiteral("INSERT INTO categories (name) VALUES (?) ON CONFLICT(name) DO NOTHING"));
     query.addBindValue(trimmed);
     if (!query.exec())
@@ -898,7 +954,7 @@ qint64 Store::categoryId(const QString &name) {
 }
 
 std::optional<SubscriptionsOwner> Store::subscriptionsOwner() {
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     if (!query.exec(QStringLiteral("SELECT pubkey, generation FROM subscriptions_owner WHERE id = 1")))
         return fail(query.lastError().text()), std::nullopt;
     if (query.next())
@@ -915,7 +971,7 @@ qint64 Store::addFeed(const QString &url, const QString &title, const QString &c
     if (category_ < 0)
         return 0;
     const QString key = urlKey(url);
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     query.prepare(QStringLiteral("INSERT INTO feeds (url, url_key, title, category_id, created_at)"
                                  " VALUES (?, ?, ?, ?, ?) ON CONFLICT(url_key) DO NOTHING"));
     query.addBindValue(url.trimmed());
@@ -936,7 +992,7 @@ qint64 Store::addFeed(const QString &url, const QString &title, const QString &c
 
 bool Store::removeFeed(qint64 id, FeedSnapshot *snapshot, qsizetype maxBytes, int maxItems) {
     const auto remove = [this, id] {
-        QSqlQuery query(m_db);
+        StoreQuery query(m_db);
         query.prepare(QStringLiteral("DELETE FROM feeds WHERE id = ?"));
         query.addBindValue(id);
         if (!query.exec())
@@ -952,7 +1008,7 @@ bool Store::removeFeed(qint64 id, FeedSnapshot *snapshot, qsizetype maxBytes, in
     const bool removed = transaction([&] {
         // Every column, whatever a later migration adds, so the restored
         // rows lack nothing the deleted ones had.
-        const auto rows = [&](QSqlQuery &query, QStringList *columns, QList<QVariantList> *into) {
+        const auto rows = [&](StoreQuery &query, QStringList *columns, QList<QVariantList> *into) {
             if (!query.exec())
                 return fail(query.lastError().text());
             const QSqlRecord record = query.record();
@@ -977,7 +1033,7 @@ bool Store::removeFeed(qint64 id, FeedSnapshot *snapshot, qsizetype maxBytes, in
             }
             return !query.lastError().isValid() || fail(query.lastError().text());
         };
-        QSqlQuery query(m_db);
+        StoreQuery query(m_db);
         query.prepare(QStringLiteral("SELECT * FROM feeds WHERE id = ?"));
         query.addBindValue(id);
         QList<QVariantList> feed;
@@ -1004,7 +1060,7 @@ bool Store::removeFeed(qint64 id, FeedSnapshot *snapshot, qsizetype maxBytes, in
             return false;
         taken.account = owner->pubkey;
         taken.generation = owner->generation;
-        QSqlQuery items(m_db);
+        StoreQuery items(m_db);
         items.setForwardOnly(true);
         items.prepare(QStringLiteral("SELECT * FROM items WHERE feed_id = ? ORDER BY id"));
         items.addBindValue(id);
@@ -1060,7 +1116,7 @@ bool Store::restoreFeed(const FeedSnapshot &snapshot, bool *lasting) {
         return QStringLiteral("INSERT INTO %1 (%2) VALUES (%3)").arg(table, names.join(", "), marks.join(", "));
     };
     return transaction([&] {
-        QSqlQuery query(m_db);
+        StoreQuery query(m_db);
         query.prepare(QStringLiteral("SELECT 1 FROM feeds WHERE url_key = ?"));
         query.addBindValue(snapshot.feed.at(keyColumn));
         if (!query.exec())
@@ -1134,7 +1190,7 @@ bool Store::restoreFeed(const FeedSnapshot &snapshot, bool *lasting) {
         const KeywordFilter::Rules *rules = compiledFilterRules();
         if (!rules)
             return false;
-        QSqlQuery insert(m_db), index(m_db), synced(m_db);
+        StoreQuery insert(m_db), index(m_db), synced(m_db);
         if (!prepareIndex(index))
             return false;
         insert.prepare(insertSql(QStringLiteral("items"), snapshot.itemColumns));
@@ -1184,7 +1240,7 @@ bool Store::restoreFeed(const FeedSnapshot &snapshot, bool *lasting) {
 bool Store::updateFeedDetails(qint64 id, const ParsedFeed &parsed) {
     // The feed's own title replaces a placeholder (the URL), but never a name
     // the user brought along from OPML.
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     query.prepare(QStringLiteral(
         "UPDATE feeds SET title = CASE WHEN (title = '' OR title = url) AND ? <> '' THEN ? ELSE title END,"
         " site_url = ?, description = ? WHERE id = ?"));
@@ -1202,7 +1258,7 @@ bool Store::updateProfile(qint64 id, const ParsedFeed &profile, qint64 revision,
     // two from the same second the lower id wins, as NIP-01 says. The title
     // is replaced when it is a placeholder or an earlier profile's name,
     // never when the user brought it along from OPML.
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     query.prepare(QStringLiteral(
         "UPDATE feeds SET"
         " title = CASE WHEN (title = '' OR title = url OR title = profile_title) AND ? <> '' THEN ? ELSE title END,"
@@ -1225,11 +1281,11 @@ bool Store::updateProfile(qint64 id, const ParsedFeed &profile, qint64 revision,
 }
 
 bool Store::setRelayHints(qint64 id, const QStringList &relays) {
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     // NULL for none, otherwise a JSON array.
     QVariant hints(QMetaType::fromType<QString>());
     if (!relays.isEmpty())
-        hints = QString::fromUtf8(QJsonDocument(QJsonArray::fromStringList(relays)).toJson(QJsonDocument::Compact));
+        hints = jsonText(QJsonDocument(QJsonArray::fromStringList(relays)));
     query.prepare(QStringLiteral("UPDATE feeds SET relay_hints = ? WHERE id = ?"));
     query.addBindValue(hints);
     query.addBindValue(id);
@@ -1237,10 +1293,10 @@ bool Store::setRelayHints(qint64 id, const QStringList &relays) {
 }
 
 bool Store::setFeedTags(qint64 id, const QStringList &tags) {
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     QVariant value(QMetaType::fromType<QString>());
     if (!tags.isEmpty())
-        value = QString::fromUtf8(QJsonDocument(QJsonArray::fromStringList(tags)).toJson(QJsonDocument::Compact));
+        value = jsonText(QJsonDocument(QJsonArray::fromStringList(tags)));
     query.prepare(QStringLiteral("UPDATE feeds SET tags = ? WHERE id = ?"));
     query.addBindValue(value);
     query.addBindValue(id);
@@ -1316,7 +1372,7 @@ bool Store::placeFeed(qint64 id, const QString &name) {
     const qint64 category = categoryId(name);
     if (category < 0)
         return false;
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     query.prepare(QStringLiteral("UPDATE feeds SET category_id = ? WHERE id = ?"));
     query.addBindValue(category ? QVariant(category) : QVariant(QMetaType::fromType<qint64>()));
     query.addBindValue(id);
@@ -1326,7 +1382,7 @@ bool Store::placeFeed(qint64 id, const QString &name) {
 bool Store::replaceCategoryStyles(const QHash<QString, CategoryStyle> &styles, bool *wrote) {
     if (wrote)
         *wrote = false;
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     // A category whose style was changed here keeps it until it goes out.
     if (!query.exec(QStringLiteral("SELECT id, name, color, icon FROM categories WHERE style_edit IS NULL")))
         return fail(query.lastError().text());
@@ -1358,7 +1414,7 @@ bool Store::replaceCategoryStyles(const QHash<QString, CategoryStyle> &styles, b
 }
 
 bool Store::recordComplete(qint64 id, const QDateTime &time) {
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     query.prepare(QStringLiteral("UPDATE feeds SET complete_at = ? WHERE id = ?"));
     query.addBindValue(time.toSecsSinceEpoch());
     query.addBindValue(id);
@@ -1366,7 +1422,7 @@ bool Store::recordComplete(qint64 id, const QDateTime &time) {
 }
 
 bool Store::setIncomplete(qint64 id, bool incomplete) {
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     query.prepare(QStringLiteral("UPDATE feeds SET incomplete = ? WHERE id = ?"));
     query.addBindValue(incomplete ? 1 : 0);
     query.addBindValue(id);
@@ -1374,7 +1430,7 @@ bool Store::setIncomplete(qint64 id, bool incomplete) {
 }
 
 bool Store::recordFetch(qint64 id, const QString &etag, const QString &lastModified, const QString &error) {
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     if (error.isEmpty()) {
         query.prepare(QStringLiteral("UPDATE feeds SET etag = ?, last_modified = ?, last_error = NULL,"
                                      " last_fetched_at = ? WHERE id = ?"));
@@ -1399,7 +1455,7 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
         rollback();
         return -1;
     }
-    QSqlQuery exists(m_db), upsert(m_db), version(m_db), replace(m_db), index(m_db), synced(m_db);
+    StoreQuery exists(m_db), upsert(m_db), version(m_db), replace(m_db), index(m_db), synced(m_db);
     synced.prepare(QStringLiteral("SELECT 1 FROM sync_read WHERE guid = ?"));
     exists.prepare(QStringLiteral("SELECT id, title, author, summary, content, address, url, filter_flags FROM items"
                                   " WHERE feed_id = ? AND guid = ?"));
@@ -1419,7 +1475,7 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
     replace.prepare(QStringLiteral(
         "UPDATE items SET guid = ?, title = ?, url = ?, author = ?, summary = ?, content = ?,"
         " published_at = COALESCE(?, published_at), revision = ?, filter_flags = ? WHERE id = ?"));
-    auto failed = [this](QSqlQuery &query) {
+    auto failed = [this](StoreQuery &query) {
         const QString message = query.lastError().text();
         rollback();
         fail(message);
@@ -1560,7 +1616,7 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
     // As Backend::markPending() would for a read the user made, so the
     // window publishes it, even after a headless refresh.
     if (marked > 0) {
-        QSqlQuery pending(m_db);
+        StoreQuery pending(m_db);
         pending.prepare(QStringLiteral(
             "UPDATE sync_account SET publish_pending = publish_pending | ? WHERE publish_reads = 1"));
         pending.addBindValue(publishBit(Sync::readStatusKind));
@@ -1586,7 +1642,7 @@ const char articleColumns[] =
     " i.published_at, i.is_read, i.is_starred, i.address, i.media_url, i.thumbnail_url, i.duration, f.url,"
     " i.filter_flags FROM items i JOIN feeds f ON f.id = i.feed_id";
 
-Article articleFrom(const QSqlQuery &query) {
+Article articleFrom(const StoreQuery &query) {
     Article article;
     article.id = query.value(0).toLongLong();
     article.feedId = query.value(1).toLongLong();
@@ -1656,7 +1712,7 @@ QString scopeSql(const ArticleFilter &filter, QVariantList &values) {
             return sql + QStringLiteral(" AND 0");
         sql += " AND i.feed_id IN (SELECT f.id FROM feeds f, json_each(f.tags) t"
                " WHERE t.value IN (SELECT value FROM json_each(?))";
-        values << QString::fromUtf8(QJsonDocument(QJsonArray::fromStringList(tags)).toJson(QJsonDocument::Compact));
+        values << jsonText(QJsonDocument(QJsonArray::fromStringList(tags)));
         if (!filter.anyTag && tags.size() > 1) {
             sql += " GROUP BY f.id HAVING COUNT(DISTINCT t.value) = ?";
             values << tags.size();
@@ -1771,7 +1827,7 @@ QList<Article> Store::articlesByWords(const ArticleFilter &filter, const QString
         qint64 date = 0;
         qint64 id = 0;
     };
-    const auto placeOf = [](const QSqlQuery &query) {
+    const auto placeOf = [](const StoreQuery &query) {
         return Place{query.value(19).toDouble(), query.value(18).toLongLong(), query.value(0).toLongLong()};
     };
     const auto before = [&filter](const Place &a, const Place &b) {
@@ -1792,7 +1848,7 @@ QList<Article> Store::articlesByWords(const ArticleFilter &filter, const QString
         sql += " AND i.id <> ?";
         values << filter.alsoId;
     }
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     query.setForwardOnly(true);
     query.prepare(sql + orderSql(filter, !match.isEmpty()));
     for (const QVariant &value : std::as_const(values))
@@ -1801,7 +1857,7 @@ QList<Article> Store::articlesByWords(const ArticleFilter &filter, const QString
         fail(query.lastError().text());
         return {};
     }
-    QSqlQuery body(m_db);
+    StoreQuery body(m_db);
     body.setForwardOnly(true);
     body.prepare(QStringLiteral("SELECT content FROM items WHERE id = ?"));
     QList<qint64> scanned;
@@ -1909,7 +1965,7 @@ QList<Article> Store::articles(const ArticleFilter &filter, bool *scanCapped, QL
     }
 
     QList<Article> result;
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     query.prepare(sql);
     for (const QVariant &value : values)
         query.addBindValue(value);
@@ -1927,7 +1983,7 @@ QList<Article> Store::articles(const ArticleFilter &filter, bool *scanCapped, QL
 }
 
 std::optional<Article> Store::article(qint64 id) {
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     query.prepare(QString::fromLatin1(articleColumns).arg("i.content") + " WHERE i.id = ?");
     query.addBindValue(id);
     if (!query.exec()) {
@@ -1942,7 +1998,7 @@ std::optional<Article> Store::article(qint64 id) {
 }
 
 std::optional<LibraryCounts> Store::counts() {
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     // Hidden items count for none of them but the last id, which bounds
     // marking a view read.
     if (!query.exec(QStringLiteral("SELECT COALESCE(SUM(" NOT_HIDDEN("") "), 0),"
@@ -1973,7 +2029,7 @@ int Store::markRead(const ArticleFilter &filter, qint64 upToId, QList<ReadChange
     if (byWords(filter))
         return markReadByWords(filter, upToId, where, values, now, changes, maxChanges, overflow);
     const auto mark = [&] {
-        QSqlQuery query(m_db);
+        StoreQuery query(m_db);
         query.prepare(QStringLiteral("UPDATE items AS i SET is_read = 1, read_at = ?") + where);
         query.addBindValue(now);
         query.addBindValue(upToId);
@@ -1991,7 +2047,7 @@ int Store::markRead(const ArticleFilter &filter, qint64 upToId, QList<ReadChange
     bool tooMany = false;
     int marked = -1;
     const bool ok = transaction([&] {
-        QSqlQuery query(m_db);
+        StoreQuery query(m_db);
         query.setForwardOnly(true);
         query.prepare(QStringLiteral("SELECT i.id, i.read_at FROM items AS i") + where);
         query.addBindValue(upToId);
@@ -2033,7 +2089,7 @@ int Store::markReadByWords(const ArticleFilter &filter, qint64 upToId, const QSt
     QList<qint64> candidates;
     {
         const QSet<qint64> scanned(filter.scannedIds.cbegin(), filter.scannedIds.cend());
-        QSqlQuery query(m_db);
+        StoreQuery query(m_db);
         query.setForwardOnly(true);
         query.prepare(QStringLiteral("SELECT i.id FROM items AS i") + where);
         query.addBindValue(upToId);
@@ -2052,7 +2108,7 @@ int Store::markReadByWords(const ArticleFilter &filter, qint64 upToId, const QSt
     }
     // Each article as it is now, which the words are looked for in as
     // articles() looks for them, still held to all the view's other rules.
-    QSqlQuery text(m_db);
+    StoreQuery text(m_db);
     text.setForwardOnly(true);
     text.prepare(QStringLiteral("SELECT i.read_at, i.title, i.summary, i.author, i.content, i.address"
                                 " FROM items AS i")
@@ -2098,7 +2154,7 @@ int Store::markReadByWords(const ArticleFilter &filter, qint64 upToId, const QSt
     bool tooMany = false;
     int marked = 0;
     const bool ok = transaction([&] {
-        QSqlQuery write(m_db);
+        StoreQuery write(m_db);
         write.prepare(QStringLiteral("UPDATE items SET is_read = 1, read_at = ? WHERE id = ?"));
         for (const qint64 id : std::as_const(ids)) {
             ReadChange change{id, {false, std::nullopt}, {true, now}};
@@ -2133,7 +2189,7 @@ int Store::markReadByWords(const ArticleFilter &filter, qint64 upToId, const QSt
 }
 
 std::optional<ReadState> Store::readState(qint64 articleId) {
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     query.prepare(QStringLiteral("SELECT is_read, read_at FROM items WHERE id = ?"));
     query.addBindValue(articleId);
     if (!query.exec()) {
@@ -2155,7 +2211,7 @@ const char readStateUpdate[] = "UPDATE items SET is_read = ?, read_at = ? WHERE 
 
 // Runs `query`, prepared from readStateUpdate, for one article: how many
 // rows it changed, or -1.
-int writeReadState(QSqlQuery &query, qint64 articleId, const ReadState &state) {
+int writeReadState(StoreQuery &query, qint64 articleId, const ReadState &state) {
     query.addBindValue(state.read ? 1 : 0);
     query.addBindValue(state.readAt ? QVariant(*state.readAt) : QVariant(QMetaType::fromType<qint64>()));
     query.addBindValue(articleId);
@@ -2164,7 +2220,7 @@ int writeReadState(QSqlQuery &query, qint64 articleId, const ReadState &state) {
 }
 
 bool Store::setReadState(qint64 articleId, const ReadState &state) {
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     query.prepare(QString::fromLatin1(readStateUpdate));
     const int changed = writeReadState(query, articleId, state);
     if (changed < 0)
@@ -2175,7 +2231,7 @@ bool Store::setReadState(qint64 articleId, const ReadState &state) {
 int Store::restoreReadStates(const QList<ReadChange> &changes, bool undo) {
     int found = 0;
     const bool ok = transaction([&] {
-        QSqlQuery query(m_db);
+        StoreQuery query(m_db);
         query.prepare(QString::fromLatin1(readStateUpdate));
         for (const ReadChange &change : changes) {
             const int changed = writeReadState(query, change.id, undo ? change.before : change.after);
@@ -2189,7 +2245,7 @@ int Store::restoreReadStates(const QList<ReadChange> &changes, bool undo) {
 }
 
 bool Store::setFlag(const char *column, qint64 articleId, bool value) {
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     query.prepare(QStringLiteral("UPDATE items SET %1 = ? WHERE id = ?").arg(QLatin1String(column)));
     query.addBindValue(value ? 1 : 0);
     query.addBindValue(articleId);
@@ -2199,7 +2255,7 @@ bool Store::setFlag(const char *column, qint64 articleId, bool value) {
 }
 
 bool Store::setRead(qint64 articleId, bool read) {
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     query.prepare(QStringLiteral("UPDATE items SET is_read = ?, read_at = ? WHERE id = ?"));
     query.addBindValue(read ? 1 : 0);
     query.addBindValue(read ? QVariant(QDateTime::currentSecsSinceEpoch()) : QVariant(QMetaType::fromType<qint64>()));
@@ -2225,7 +2281,7 @@ bool Store::setRead(qint64 articleId, bool read, ReadChange *change) {
 
 bool Store::setStarred(qint64 articleId, bool starred, bool *was) {
     return transaction([&] {
-        QSqlQuery query(m_db);
+        StoreQuery query(m_db);
         query.prepare(QStringLiteral("SELECT is_starred FROM items WHERE id = ?"));
         query.addBindValue(articleId);
         if (!query.exec())
@@ -2241,7 +2297,7 @@ bool Store::setStarred(qint64 articleId, bool starred, bool *was) {
 SyncAccount Store::syncAccount() {
     m_error.clear();
     SyncAccount account;
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     if (!query.exec(QStringLiteral(
             "SELECT npub, pubkey, relay_hints, synced_at, publish_reads, publish_confirmed, publish_pending,"
             " (SELECT views_edits FROM saved_views_owner WHERE id = 1),"
@@ -2282,7 +2338,7 @@ SyncAccount Store::syncAccount() {
 
 std::optional<bool> Store::savedViewsOfAnother(const QString &pubkey) {
     m_error.clear();
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     query.prepare(QStringLiteral("SELECT 1 FROM saved_views_owner o WHERE o.pubkey <> '' AND o.pubkey <> ?"
                                  " AND EXISTS (SELECT 1 FROM saved_views)"));
     query.addBindValue(pubkey);
@@ -2295,7 +2351,7 @@ std::optional<bool> Store::savedViewsOfAnother(const QString &pubkey) {
 
 std::optional<bool> Store::subscriptionEditsOfAnother(const QString &pubkey) {
     m_error.clear();
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     query.prepare(QStringLiteral("SELECT 1 FROM subscriptions_owner WHERE id = 1 AND pubkey <> '' AND pubkey <> ?"
                                  " AND " ANY_PENDING_EDIT));
     query.addBindValue(pubkey);
@@ -2327,7 +2383,7 @@ bool Store::setSyncAccount(const QString &npub, const QString &pubkey, const QSt
             return false;
         if (*otherEdits && !dropOtherViews)
             return fail(QStringLiteral("the category and tag changes here belong to another npub"));
-        QSqlQuery query(m_db);
+        StoreQuery query(m_db);
         if (*others && !query.exec(QStringLiteral("DELETE FROM saved_views")))
             return fail(query.lastError().text());
         // Views made with no owner, before any account, are this one's now.
@@ -2403,7 +2459,7 @@ bool Store::setSyncAccount(const QString &npub, const QString &pubkey, const QSt
 }
 
 bool Store::clearSyncState() {
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     for (const char *statement :
          {"DELETE FROM sync_account", "DELETE FROM sync_applied", "DELETE FROM sync_read", "DELETE FROM sync_remote"})
         if (!query.exec(QString::fromLatin1(statement)))
@@ -2414,7 +2470,7 @@ bool Store::clearSyncState() {
 std::optional<PendingEdits> Store::pendingEdits() {
     m_error.clear();
     PendingEdits edits;
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     for (const auto &[sql, into] :
          {std::pair{"SELECT id, tags_edit FROM feeds WHERE tags_edit IS NOT NULL", &edits.tags},
           std::pair{"SELECT id, category_edit FROM feeds WHERE category_edit IS NOT NULL", &edits.placements},
@@ -2430,7 +2486,7 @@ std::optional<PendingEdits> Store::pendingEdits() {
 }
 
 bool Store::clearPendingEdits(const PendingEdits &carried) {
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     for (const auto &[sql, marks] :
          {std::pair{"UPDATE feeds SET tags_edit = NULL WHERE id = ? AND tags_edit <= ?", &carried.tags},
           std::pair{"UPDATE feeds SET category_edit = NULL WHERE id = ? AND category_edit <= ?", &carried.placements},
@@ -2451,7 +2507,7 @@ bool Store::clearSyncAccount() {
 }
 
 bool Store::setSyncApplied(const QString &dTag, qint64 createdAt, const QString &eventId) {
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     query.prepare(QStringLiteral(
         "INSERT INTO sync_applied (d_tag, created_at, event_id) VALUES (?, ?, ?) ON CONFLICT(d_tag)"
         " DO UPDATE SET created_at = excluded.created_at, event_id = excluded.event_id"
@@ -2464,7 +2520,7 @@ bool Store::setSyncApplied(const QString &dTag, qint64 createdAt, const QString 
 }
 
 bool Store::recordSynced(const QDateTime &time) {
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     query.prepare(QStringLiteral("UPDATE sync_account SET synced_at = ?"));
     query.addBindValue(time.toSecsSinceEpoch());
     return query.exec() || fail(query.lastError().text());
@@ -2483,7 +2539,7 @@ int publishBit(int kind) {
 }
 
 bool Store::updateSyncAccount(const QString &pubkey, const QString &assignments, const QVariantList &values) {
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     query.prepare(QStringLiteral("UPDATE sync_account SET %1 WHERE pubkey = ?").arg(assignments));
     for (const QVariant &value : values)
         query.addBindValue(value);
@@ -2510,7 +2566,7 @@ bool Store::markPublishPending(const QString &pubkey, int mask, bool pending) {
 }
 
 bool Store::rememberReadGuids(const QStringList &guids) {
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     if (!query.exec(QStringLiteral("DELETE FROM sync_read")))
         return fail(query.lastError().text());
     query.prepare(QStringLiteral("INSERT INTO sync_read (guid) VALUES (?) ON CONFLICT DO NOTHING"));
@@ -2523,7 +2579,7 @@ bool Store::rememberReadGuids(const QStringList &guids) {
 }
 
 std::optional<QStringList> Store::rememberedReadGuids() {
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     if (!query.exec(QStringLiteral("SELECT guid FROM sync_read"))) {
         fail(query.lastError().text());
         return std::nullopt;
@@ -2535,7 +2591,7 @@ std::optional<QStringList> Store::rememberedReadGuids() {
 }
 
 bool Store::eachReadGuid(const std::function<bool(const QString &)> &take) {
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     query.setForwardOnly(true);
     if (!query.exec(QStringLiteral(
             "SELECT guid FROM items WHERE is_read = 1 ORDER BY read_at IS NULL, read_at DESC, id DESC")))
@@ -2547,7 +2603,7 @@ bool Store::eachReadGuid(const std::function<bool(const QString &)> &take) {
 }
 
 bool Store::setSyncRemote(const QString &dTag, const QString &eventId, const QString &content, qint64 storedAt) {
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     query.prepare(QStringLiteral(
         "INSERT INTO sync_remote (d_tag, event_id, content, stored_at) VALUES (?, ?, ?, ?) ON CONFLICT(d_tag)"
         " DO UPDATE SET event_id = excluded.event_id, content = excluded.content, stored_at = excluded.stored_at"
@@ -2561,7 +2617,7 @@ bool Store::setSyncRemote(const QString &dTag, const QString &eventId, const QSt
 
 std::optional<SyncRemote> Store::syncRemote(const QString &dTag) {
     m_error.clear();
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     query.prepare(QStringLiteral("SELECT event_id, content, stored_at FROM sync_remote WHERE d_tag = ?"));
     query.addBindValue(dTag);
     if (!query.exec()) {
@@ -2576,7 +2632,7 @@ std::optional<SyncRemote> Store::syncRemote(const QString &dTag) {
 int Store::applyReadGuids(const QStringList &guids) {
     if (!rememberReadGuids(guids))
         return -1;
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     // Only ever from unread to read: a GUID missing from the list says
     // nothing about an article read here.
     if (!query.exec(QStringLiteral(
@@ -2586,7 +2642,7 @@ int Store::applyReadGuids(const QStringList &guids) {
 }
 
 int Store::pendingReadCount() {
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     if (!query.exec(QStringLiteral("SELECT COUNT(*) FROM sync_read s"
                                    " WHERE NOT EXISTS (SELECT 1 FROM items i WHERE i.guid = s.guid)"))
         || !query.next())
@@ -2597,7 +2653,7 @@ int Store::pendingReadCount() {
 QList<SavedView> Store::savedViews() {
     m_error.clear();
     QList<SavedView> result;
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     if (!query.exec(QStringLiteral("SELECT id, view, exclude FROM saved_views ORDER BY position, id"))) {
         fail(query.lastError().text());
         return result;
@@ -2610,7 +2666,7 @@ QList<SavedView> Store::savedViews() {
 }
 
 bool Store::replaceSavedViews(const QList<SavedView> &views) {
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     if (!query.exec(QStringLiteral("DELETE FROM saved_views")))
         return fail(query.lastError().text());
     query.prepare(QStringLiteral("INSERT INTO saved_views (id, position, view, exclude) VALUES (?, ?, ?, ?)"));
@@ -2618,7 +2674,7 @@ bool Store::replaceSavedViews(const QList<SavedView> &views) {
         const SavedView &view = views.at(i);
         query.addBindValue(view.id);
         query.addBindValue(i);
-        query.addBindValue(QString::fromUtf8(QJsonDocument(view.view).toJson(QJsonDocument::Compact)));
+        query.addBindValue(jsonText(QJsonDocument(view.view)));
         query.addBindValue(jsonList(view.exclude));
         if (!query.exec())
             return fail(query.lastError().text());
@@ -2632,7 +2688,7 @@ bool Store::markViewsEdited(const QString &pubkey) {
         return false;
     // setSyncAccount() gave the views to the account it set, so the row is
     // there and names it; the count is the library's, kept across accounts.
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     query.prepare(
         QStringLiteral("UPDATE saved_views_owner SET views_edits = views_edits + 1 WHERE id = 1 AND pubkey = ?"));
     query.addBindValue(pubkey);
@@ -2679,7 +2735,7 @@ bool Store::markSubscriptionsEdited(const QString &pubkey, const Organization &b
     // Counted and marked even with no account set, so the account that
     // signs in next publishes the change, when it is the one the tags
     // belong to or the first one (setSyncAccount()).
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     if (!query.exec(QStringLiteral("UPDATE subscriptions_owner SET edits = edits + 1 WHERE id = 1"))
         || !query.exec(QStringLiteral("SELECT edits FROM subscriptions_owner WHERE id = 1")))
         return fail(query.lastError().text());
@@ -2720,7 +2776,7 @@ bool Store::markSubscriptionsEdited(const QString &pubkey, const Organization &b
 
 std::optional<Organization> Store::organization(const QList<qint64> &feedIds, const QStringList &names) {
     Organization organization;
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     query.prepare(QStringLiteral("SELECT c.name, f.tags FROM feeds f LEFT JOIN categories c ON c.id = f.category_id"
                                  " WHERE f.id = ?"));
     for (const qint64 id : feedIds) {
@@ -2751,7 +2807,7 @@ std::optional<Organization> Store::organization(const QList<qint64> &feedIds, co
 }
 
 bool Store::applyOrganization(const Organization &organization) {
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     query.prepare(QStringLiteral("UPDATE feeds SET category_id = ?, tags = ? WHERE id = ?"));
     for (auto it = organization.feeds.cbegin(); it != organization.feeds.cend(); ++it) {
         const qint64 category = categoryId(it->category);
@@ -2839,7 +2895,7 @@ QString Store::matchCategory(const QStringList &names, const QString &typed, con
 
 QStringList Store::categoriesWithFeeds() {
     m_error.clear();
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     if (!query.exec(QStringLiteral("SELECT DISTINCT c.name FROM feeds f JOIN categories c ON c.id = f.category_id"
                                    " WHERE c.name <> ''"))) {
         fail(query.lastError().text());
@@ -3111,7 +3167,7 @@ std::optional<QList<KeywordFilter::Rule>> Store::filterRules(QStringList *droppe
 }
 
 QStringList Store::filterSource(bool *ok) {
-    QSqlQuery query(m_db);
+    StoreQuery query(m_db);
     QStringList source;
     *ok = query.exec(QStringLiteral("SELECT rule FROM filter_rules ORDER BY position"));
     if (!*ok) {
@@ -3173,7 +3229,7 @@ bool Store::applyFilterRules(const std::function<bool()> &superseded, bool *ran)
     const auto stopped = [&superseded] { return superseded && superseded(); };
     // How many times the rules were saved, or nothing on failure.
     const auto savesNow = [this]() -> std::optional<qint64> {
-        QSqlQuery query(m_db);
+        StoreQuery query(m_db);
         if (!query.exec(QStringLiteral("SELECT saves FROM filter_state WHERE id = 1")) || !query.next()) {
             fail(query.lastError().isValid() ? query.lastError().text() : QStringLiteral("no filter state"));
             return std::nullopt;
@@ -3187,7 +3243,7 @@ bool Store::applyFilterRules(const std::function<bool()> &superseded, bool *ran)
     std::optional<qint64> saves;
     QVariant applied;
     {
-        QSqlQuery query(m_db);
+        StoreQuery query(m_db);
         if (!query.exec(QStringLiteral("BEGIN")))
             return fail(query.lastError().text());
         source = filterSource(&ok);
@@ -3221,7 +3277,7 @@ bool Store::applyFilterRules(const std::function<bool()> &superseded, bool *ran)
         compared = 0;
     else if (compiled.needsContent())
         compared = 6;
-    QSqlQuery read(m_db);
+    StoreQuery read(m_db);
     read.setForwardOnly(true);
     read.prepare(QStringLiteral("SELECT id, filter_flags, title, author, %1 FROM items WHERE id > ?%2"
                                 " ORDER BY id LIMIT ?")
@@ -3296,7 +3352,7 @@ bool Store::applyFilterRules(const std::function<bool()> &superseded, bool *ran)
             stale = *now != *saves;
             if (stale)
                 return true;
-            QSqlQuery update(m_db);
+            StoreQuery update(m_db);
             // An item whose text changed since it was read was saved since,
             // with these rules or newer ones, and keeps the flags that save
             // gave it.
@@ -3348,14 +3404,13 @@ bool Store::setFilterRules(const QList<KeywordFilter::Rule> &rules, const std::f
             return fail(QStringLiteral("not a valid filter rule: %1").arg(rule.pattern));
     const QString key = KeywordFilter::flagsKey(rules);
     const bool kept = transaction([&] {
-        QSqlQuery query(m_db);
+        StoreQuery query(m_db);
         if (!query.exec(QStringLiteral("DELETE FROM filter_rules")))
             return fail(query.lastError().text());
         query.prepare(QStringLiteral("INSERT INTO filter_rules (position, rule) VALUES (?, ?)"));
         for (qsizetype i = 0; i < rules.size(); ++i) {
             query.addBindValue(i);
-            query.addBindValue(QString::fromUtf8(
-                QJsonDocument(KeywordFilter::toJson(rules.at(i), int(i))).toJson(QJsonDocument::Compact)));
+            query.addBindValue(jsonText(QJsonDocument(KeywordFilter::toJson(rules.at(i), int(i)))));
             if (!query.exec())
                 return fail(query.lastError().text());
         }
@@ -3389,7 +3444,7 @@ int Store::markReadByFilter(const QString &ruleId, const std::function<bool()> &
         *source = filterSource(&ok);
         if (!ok)
             return false;
-        QSqlQuery query(m_db);
+        StoreQuery query(m_db);
         if (!query.exec(QStringLiteral("SELECT saves FROM filter_state WHERE id = 1")) || !query.next())
             return fail(query.lastError().isValid() ? query.lastError().text() : QStringLiteral("no filter state"));
         *saves = query.value(0).toLongLong();
@@ -3399,7 +3454,7 @@ int Store::markReadByFilter(const QString &ruleId, const std::function<bool()> &
     QStringList source;
     qint64 saves = 0;
     {
-        QSqlQuery query(m_db);
+        StoreQuery query(m_db);
         if (!query.exec(QStringLiteral("BEGIN"))) {
             fail(query.lastError().text());
             return -1;
@@ -3429,7 +3484,7 @@ int Store::markReadByFilter(const QString &ruleId, const std::function<bool()> &
     const KeywordFilter::Rules hides(hiding);
     const bool needsContent = alone.needsContent() || hides.needsContent();
     const int compared = needsContent ? 6 : 2;
-    QSqlQuery read(m_db);
+    StoreQuery read(m_db);
     read.setForwardOnly(true);
     read.prepare(QStringLiteral("SELECT id, title, author, %1 FROM items WHERE is_read = 0 AND id > ?"
                                 " ORDER BY id LIMIT ?")
@@ -3509,7 +3564,7 @@ int Store::markReadByFilter(const QString &ruleId, const std::function<bool()> &
             stale = savesNow != saves || sourceNow != source;
             if (stale)
                 return true;
-            QSqlQuery update(m_db), readAt(m_db);
+            StoreQuery update(m_db), readAt(m_db);
             // An item read meanwhile, or whose text changed, is left as it is.
             update.prepare(updateSql);
             if (changes)
