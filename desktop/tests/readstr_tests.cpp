@@ -24663,6 +24663,7 @@ private slots:
             QFAIL("shots are taken in the app's Material style: set QT_QUICK_CONTROLS_STYLE=Material, as "
                   "bin/render-shots does");
         QTemporaryDir dir;
+        QVERIFY(dir.isValid());
         const EnvironmentGuard guard({"READSTR_HOME", "TZ"});
         const LanguageGuard language;
         qputenv("READSTR_HOME", dir.path().toUtf8());
@@ -24766,6 +24767,139 @@ private slots:
             }
             shoot(QString("%1-%2-images").arg(i + 1, 2, 10, QChar('0')).arg(fixtures.at(i).name));
         }
+    }
+
+    // The README's picture of the whole window: a made-up library of
+    // rendering fixtures in two categories, with tags, saved views, unread
+    // counts, and one article open, saved to the PNG file READSTR_SCREENSHOT
+    // names, as bin/screenshot sets it. Every date is fixed and the window
+    // has its default size, the default theme, and English, so the same
+    // build saves the same bytes on every run. READSTR_SCREENSHOT_THEME can
+    // name a directory laid out as Omarchy's current one, holding
+    // theme/colors.toml, to see the window in another theme.
+    void readmeScreenshot()
+    {
+        const QString output = qEnvironmentVariable("READSTR_SCREENSHOT");
+        if (output.isEmpty())
+            QSKIP("set READSTR_SCREENSHOT to a PNG file to save the README's screenshot, as bin/screenshot does");
+        if (QQuickStyle::name() != "Material")
+            QFAIL("the screenshot is taken in the app's Material style: set QT_QUICK_CONTROLS_STYLE=Material, as "
+                  "bin/screenshot does");
+        // Its own theme directory, absolute, as a relative one would be
+        // looked for under build/tests, and an empty one is no theme at all.
+        const QString themeDir = qEnvironmentVariable("READSTR_SCREENSHOT_THEME");
+        if (!themeDir.isEmpty() && QDir::isRelativePath(themeDir))
+            QFAIL("READSTR_SCREENSHOT_THEME must be an absolute path");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const EnvironmentGuard guard({"READSTR_HOME", "TZ"});
+        const LanguageGuard language;
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        qputenv("TZ", "UTC");
+
+        QHash<QString, RenderingFixture> fixtures;
+        for (const RenderingFixture &fixture : renderingFixtures())
+            fixtures.insert(fixture.name, fixture);
+        // Each feed is a fixture's, with a few more made-up headlines, the
+        // `read` oldest of them read already, so the counts and the article
+        // list look like a library in use. Few enough feeds that the sources
+        // pane shows them all at the window's default size.
+        struct Shelf {
+            QString fixture;
+            QString category;
+            QStringList tags;
+            QStringList more;
+            int read = 0;
+        };
+        const QList<Shelf> shelves{
+            {"hugo",
+             "Workshop",
+             {"code"},
+             {"Pruning a dependency tree", "Bees, logs, and structured logging", "Vendoring, with feeling"},
+             1},
+            {"code-heavy",
+             "Workshop",
+             {"code"},
+             {"Undefined behaviour, defined weekly", "Stack traces I have loved", "Off by one, twice", "Null, revisited"},
+             0},
+            {"jekyll", "Workshop", {"science"}, {"A cheap spectrometer from a CD"}, 1},
+            {"github-releases", "Workshop", {"code"}, {"v2.3.1", "v2.3.0", "v2.2.0", "v2.1.4", "v2.1.3"}, 0},
+            {"long-article",
+             "Outdoors",
+             {},
+             {"The lock keeper's logbook", "Towpaths in the rain", "Counting swans at dusk"},
+             0},
+            {"wordpress-gutenberg", "Outdoors", {"science"}, {"Lichen or moss? A field guide", "Wet stones"}, 2},
+            {"substack", "", {}, {"A short history of the barometer", "Fog, explained badly"}, 1},
+        };
+        int unread = 0;
+        {
+            Store store;
+            QVERIFY(store.open());
+            const QDateTime start(QDate(2026, 11, 30), QTime(18, 0), QTimeZone::UTC);
+            QSet<QString> read;
+            int age = 0;
+            int total = 0;
+            for (const Shelf &shelf : shelves) {
+                QVERIFY2(fixtures.contains(shelf.fixture), qPrintable(shelf.fixture));
+                const RenderingFixture &fixture = fixtures[shelf.fixture];
+                const QString url = "https://" + fixture.name + ".fixtures.invalid/feed";
+                const qint64 feed = store.addFeed(url, fixture.feedTitle, shelf.category);
+                QVERIFY(feed > 0);
+                if (!shelf.tags.isEmpty())
+                    QVERIFY(store.setFeedTags(feed, shelf.tags));
+                QList<ParsedItem> items{fixture.item};
+                items.first().published = start.addSecs(-3600 * age++);
+                for (qsizetype i = 0; i < shelf.more.size(); ++i) {
+                    ParsedItem item;
+                    item.title = shelf.more.at(i);
+                    item.guid = url + "#" + QString::number(i);
+                    item.url = item.guid;
+                    item.summary = "<p>" + item.title + ".</p>";
+                    // Older than the fixture's article, by whole days, so
+                    // each feed's newest headline leads the list.
+                    item.published = start.addDays(-1 - i).addSecs(-3600 * age);
+                    items << item;
+                    if (i >= shelf.more.size() - shelf.read)
+                        read << item.guid;
+                }
+                QCOMPARE(store.saveItems(feed, items), int(items.size()));
+                total += int(items.size());
+            }
+            unread = total - int(read.size());
+            for (const Article &article : store.articles({}))
+                if (read.contains(article.guid))
+                    QVERIFY(store.setRead(article.id, true));
+        }
+        seedViews({savedView("morning", {{"name", "Morning coffee"}, {"readState", "unread"}}),
+                   savedView("projects", {{"name", "Weekend projects"},
+                                          {"keywords", QJsonObject{{"include", QJsonArray{"graft", "pendulum", "canal"}}}}})});
+        write(dir.path() + "/language", "en");
+        // Without a theme/colors.toml there, the theme is the default one.
+        Theme theme(themeDir.isEmpty() ? dir.path() + "/no-theme" : themeDir);
+        QTest::failOnWarning(QRegularExpression("Binding loop|qrc:/|QQuickPixmap"));
+        LoadedWindow loaded(dir.path() + "/language", &theme);
+        QVERIFY(loaded.window);
+        QVERIFY(QTest::qWaitForWindowExposed(loaded.window));
+
+        Backend &backend = *loaded.backend;
+        const int all = backend.sources()->rowOf(SourceModel::Kind::All);
+        backend.selectSource(all);
+        QTRY_VERIFY(backend.articles()->count() > 0);
+        const QString title = fixtures["hugo"].item.title;
+        const int row = int(titlesOf(backend.articles()).indexOf(title));
+        QVERIFY(row >= 0);
+        backend.selectArticle(row);
+        QTRY_COMPARE(backend.articleTitle(), title);
+        QQuickItem *body = loaded.window->findChild<QQuickItem *>("articleBody");
+        QVERIFY(body);
+        QTextDocument *document = body->property("textDocument").value<QQuickTextDocument *>()->textDocument();
+        QTRY_VERIFY(!document->toPlainText().trimmed().isEmpty());
+        // The open article read, and every count with it, before the shot.
+        QTRY_VERIFY(backend.articleRead());
+        QTRY_COMPARE(backend.sources()->row(all).count, unread - 1);
+        // Quality 0 is the strongest compression Qt's PNG writer has.
+        QVERIFY(loaded.window->grabWindow().save(output, "PNG", 0));
     }
 
 private:
