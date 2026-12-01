@@ -1443,6 +1443,142 @@ private slots:
         QCOMPARE(searchTitles(store, QString::fromUtf8("日")), QStringList{QString::fromUtf8("日本語の記事")});
     }
 
+    // A term keeps what the index's tokenizer reads as part of a word and
+    // nothing else. unicode61 classifies by Unicode 6.1: a superscript digit
+    // is a digit in it, so "hello²" is one word, and letters assigned since
+    // (U+30000, U+A7C0, U+0870) are word characters too. The few that 6.1
+    // called spacing marks and later versions letters (New Tai Lue vowel
+    // signs, two Vedic signs) part words, so a term of only those is no
+    // term at all, rather than a phrase that matches nothing.
+    void searchTermsFollowTheTokenizer()
+    {
+        QCOMPARE(Store::matchExpression("hello²"), QString("\"hello²\"*"));
+        QCOMPARE(Store::matchExpression("hello² world"), QString("\"hello²\" \"world\"*"));
+        // U+A7C0 is a Latin capital, so alone it is a one-letter word.
+        QCOMPARE(Store::matchExpression(QString(QChar(0xA7C0))), "\"" + QString(QChar(0xA7C0)) + "\"");
+        QCOMPARE(Store::matchExpression("\U00030000"), QString("\"\U00030000\"*"));
+        QCOMPARE(Store::matchExpression(QString(QChar(0x0870))), "\"" + QString(QChar(0x0870)) + "\"*");
+        for (const QString &later : {QString("\U00030000"), QString(QChar(0xA7C0)), QString(QChar(0x0870))}) {
+            QCOMPARE(Store::matchExpression("ab" + later), "\"ab" + later + "\"*");
+            QCOMPARE(Store::matchExpression(later + "ab rust"), "\"" + later + "ab\" \"rust\"*");
+        }
+        const QString vowel(QChar(0x19B0));
+        const QString vedic = QString(QChar(0x1CF2)) + QChar(0x1CF3);
+        for (const QString &none : {vowel, vedic, vowel + " " + vedic, "(" + vowel + ")"})
+            QVERIFY2(Store::matchExpression(none).isEmpty(), qPrintable(none));
+        QCOMPARE(Store::matchExpression("rust " + vowel + " async"), QString("\"rust\" \"async\"*"));
+        QCOMPARE(Store::matchExpression("rust " + vedic), QString("\"rust\"*"));
+        // The tokenizer keeps private-use characters in words, so a term
+        // whose only word character is one is still searched for, and a lone
+        // one is a one-character word, matched whole.
+        const QString privateUse(QChar(0xE000));
+        QCOMPARE(Store::matchExpression(privateUse), "\"" + privateUse + "\"");
+        QCOMPARE(Store::matchExpression(vowel + privateUse), "\"" + vowel + privateUse + "\"");
+        QCOMPARE(Store::matchExpression(privateUse + QChar(0xE001)), "\"" + privateUse + QChar(0xE001) + "\"*");
+        QCOMPARE(Store::matchExpression("ab" + privateUse), "\"ab" + privateUse + "\"*");
+        // The tokenizer reads "c" and then a separator, so the last word is
+        // one letter and is matched whole.
+        QCOMPARE(Store::matchExpression("c" + vowel), "\"c" + vowel + "\"");
+        QCOMPARE(Store::matchExpression(QChar(0x1980) + vowel), QString("\"") + QChar(0x1980) + vowel + "\"*");
+        // A mark the tokenizer reads as a separator ends the word before it:
+        // only the diacritics it folds, and marks Unicode 6.1 did not have
+        // as marks, stay inside a word.
+        for (const QString &parted : {QString("e") + QChar(0x0332) + "x", QString("ab") + QChar(0x0338) + "c"})
+            QCOMPARE(Store::matchExpression(parted), "\"" + parted + "\"");
+        const QString decomposed = QString("cafe") + QChar(0x0301);
+        QCOMPARE(Store::matchExpression(decomposed), "\"" + decomposed + "\"*");
+        QCOMPARE(Store::matchExpression(QString("e") + QChar(0x0301) + "x"), QString("\"e") + QChar(0x0301) + "x\"*");
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Store store;
+        QVERIFY2(store.open(dir.path() + "/readstr.db"), qPrintable(store.lastError()));
+        const qint64 feed = store.addFeed("https://a.example.com/feed", "A");
+        ParsedItem plain;
+        plain.guid = "plain";
+        plain.title = "hello world";
+        ParsedItem squared;
+        squared.guid = "squared";
+        squared.title = "hello² there";
+        ParsedItem later;
+        later.guid = "later";
+        later.title = QString("ab") + QChar(0xA7C0) + "cd and \U00030000";
+        ParsedItem privateItem;
+        privateItem.guid = "private";
+        privateItem.title = "icon " + privateUse + " here";
+        QCOMPARE(store.saveItems(feed, {plain, squared, later, privateItem}), 4);
+        const auto sorted = [&store](const QString &query) {
+            QStringList titles = searchTitles(store, query);
+            titles.sort();
+            return titles;
+        };
+        QStringList all{plain.title, squared.title, later.title, privateItem.title};
+        all.sort();
+        QCOMPARE(sorted("hello²"), QStringList{squared.title});
+        QCOMPARE(sorted("hello² there"), QStringList{squared.title});
+        QCOMPARE(sorted("hello"), (QStringList{plain.title, squared.title}));
+        QCOMPARE(sorted(QString("ab") + QChar(0xA7C0)), QStringList{later.title});
+        QCOMPARE(sorted("\U00030000"), QStringList{later.title});
+        QCOMPARE(sorted("world " + vowel), QStringList{plain.title});
+        QCOMPARE(sorted(vowel + privateUse), QStringList{privateItem.title});
+        QCOMPARE(sorted(privateUse), QStringList{privateItem.title});
+        // A query of only dropped terms is no search, as an empty box is.
+        QCOMPARE(sorted(vowel), all);
+        QCOMPARE(sorted(vedic + " " + vowel), all);
+
+        // Every character Qt calls a letter or digit, and the private-use
+        // characters of the BMP with a sample of the two private-use planes
+        // (all of them would double the run for no new kind of character),
+        // against the tokenizer itself: between two letters it either stays
+        // in their word or parts it, and a term of it alone is kept exactly
+        // when it stays. Every mark between two letters, likewise, leaves a
+        // last word of two letters, matched as a prefix, exactly when it
+        // stays. A newer SQLite or Qt that classifies one differently fails
+        // here.
+        const auto removeTokenizer = qScopeGuard([] { QSqlDatabase::removeDatabase("tokenizer"); });
+        {
+            QSqlDatabase raw = QSqlDatabase::addDatabase("QSQLITE", "tokenizer");
+            raw.setDatabaseName(":memory:");
+            QVERIFY(raw.open());
+            QSqlQuery query(raw);
+            QVERIFY(query.exec("CREATE VIRTUAL TABLE t USING fts5(x, tokenize='unicode61 remove_diacritics 2')"));
+            QVERIFY(query.exec("CREATE VIRTUAL TABLE v USING fts5vocab(t, 'instance')"));
+            QVERIFY(raw.transaction());
+            QVERIFY(query.prepare("INSERT INTO t(rowid, x) VALUES (?, ?)"));
+            const auto character = [](uint point) { return QStringView(QChar::fromUcs4(char32_t(point))).toString(); };
+            const auto betweenLetters = [&character](uint point) { return "a" + character(point) + "b"; };
+            QList<uint> lettersAndDigits, marks;
+            for (uint point = 0; point <= QChar::LastValidCodePoint; ++point) {
+                const bool sampledPrivateUse = QChar::category(point) == QChar::Other_PrivateUse &&
+                                               (point <= 0xFFFF || (point & 0xFFF) == 0 || (point & 0xFFFF) == 0xFFFD);
+                if (QChar::isSurrogate(point) ||
+                    !(QChar::isLetterOrNumber(point) || QChar::isMark(point) || sampledPrivateUse))
+                    continue;
+                (QChar::isMark(point) ? marks : lettersAndDigits) << point;
+                query.addBindValue(qint64(point));
+                query.addBindValue(betweenLetters(point));
+                QVERIFY2(query.exec(), qPrintable(query.lastError().text()));
+            }
+            QVERIFY(raw.commit());
+            QHash<qint64, int> words;
+            QVERIFY(query.exec("SELECT doc, count(*) FROM v GROUP BY doc"));
+            while (query.next())
+                words.insert(query.value(0).toLongLong(), query.value(1).toInt());
+            int differ = 0;
+            for (const uint point : lettersAndDigits) {
+                const bool kept = !Store::matchExpression(character(point)).isEmpty();
+                if (kept != (words.value(point) == 1) && ++differ <= 10)
+                    qWarning("U+%04X: kept %d, tokenizer words %d", point, kept, words.value(point));
+            }
+            for (const uint point : marks) {
+                const bool prefix = Store::matchExpression(betweenLetters(point)).endsWith(QLatin1Char('*'));
+                if (prefix != (words.value(point) == 1) && ++differ <= 10)
+                    qWarning("U+%04X: prefix %d, tokenizer words %d", point, prefix, words.value(point));
+            }
+            QCOMPARE(differ, 0);
+        }
+    }
+
     // A save that fails partway leaves neither the items it saved before
     // the failure nor their words, whether the item or its index fails.
     void searchRollsBackWithTheItem()
@@ -1545,6 +1681,7 @@ private slots:
 
         for (const QStringList &bad : {QStringList{"search"}, QStringList{"search", "--json"},
                                        QStringList{"search", "*", "--json"}, QStringList{"search", QString(300, 'a')},
+                                       QStringList{"search", QString(QChar(0x19B0))},
                                        QStringList{"search", "x", "--feed", "9999"},
                                        QStringList{"search", "x", "--limit", "-1"},
                                        QStringList{"search", "x", "--bogus"}}) {
