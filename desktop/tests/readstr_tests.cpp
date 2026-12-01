@@ -18633,7 +18633,9 @@ private slots:
         VideoProxy proxy;
         VideoProxy::Limits limits;
         limits.maxHeadBytes = 1024;
-        limits.headTimeoutMs = 300;
+        // Far past the test's own time, so no idle connection below expires
+        // and frees a slot before the one past the limit arrives.
+        limits.headTimeoutMs = 60000;
         limits.maxConnections = 3;
         proxy.setLimits(limits);
         QVERIFY(proxy.listen());
@@ -18679,21 +18681,34 @@ private slots:
         // None of them got as far as a lookup.
         QVERIFY(resolver.asked.isEmpty());
 
+        // Past the limit, a connection is turned away at once.
+        {
+            ProxyClient silent(proxy.port());
+            ProxyClient partial(proxy.port());
+            partial.send("GET http://video.example.invalid/a HTTP/1.1\r\n");
+            ProxyClient third(proxy.port());
+            QTRY_COMPARE(proxy.connections(), 3);
+            QVERIFY(askProxy(proxy, "CONNECT video.example.invalid:443 HTTP/1.1\r\n\r\n").startsWith("HTTP/1.1 503 "));
+        }
+        QTRY_COMPARE(proxy.connections(), 0);
+
         // A connection that sends nothing, or only part of a request, is
         // closed once its time is up.
-        ProxyClient silent(proxy.port());
-        ProxyClient partial(proxy.port());
+        VideoProxy timed;
+        limits.headTimeoutMs = 300;
+        timed.setLimits(limits);
+        QVERIFY(timed.listen());
+        ProxyClient silent(timed.port());
+        ProxyClient partial(timed.port());
         partial.send("GET http://video.example.invalid/a HTTP/1.1\r\n");
-        ProxyClient third(proxy.port());
-        QTRY_COMPARE(proxy.connections(), 3);
-        // Past the limit, a connection is turned away at once.
-        QVERIFY(askProxy(proxy, "CONNECT video.example.invalid:443 HTTP/1.1\r\n\r\n").startsWith("HTTP/1.1 503 "));
+        ProxyClient third(timed.port());
+        QTRY_COMPARE(timed.connections(), 3);
         for (ProxyClient *client : {&silent, &partial, &third}) {
             const QByteArray answer = client->untilClosed();
             QVERIFY2(answer.startsWith("HTTP/1.1 408 "), answer.constData());
             QVERIFY(client->closed());
         }
-        QTRY_COMPARE(proxy.connections(), 0);
+        QTRY_COMPARE(timed.connections(), 0);
     }
 
     void videoProxyListensOnLoopbackOnly()

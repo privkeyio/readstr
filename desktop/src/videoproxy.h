@@ -10,10 +10,12 @@
 #include <memory>
 #include <optional>
 
-// The HTTP proxy every network hop of mpv goes through, so that no video URL
-// from someone else's event can have the player reach this machine or the
+// The HTTP proxy mpv's http and https requests go through, so that no video
+// URL from someone else's event can have them reach this machine or the
 // local network, whatever it leads to: a redirect, a playlist entry, or an
-// HLS variant or segment. It listens on 127.0.0.1 alone, at a port the
+// HLS variant or segment. Other TCP connections mpv makes (a tcp:// or
+// httpproxy:// URL in a manifest) skip it and are confined only to its
+// port, at any address, by confineTcpTo. It listens on 127.0.0.1 alone, at a port the
 // system picks, and takes two kinds of request, each on its own connection:
 //
 // - a plain http GET or HEAD in absolute form (GET http://host/path), sent

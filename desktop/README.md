@@ -337,21 +337,22 @@ answer cannot redirect it.
 
 The same holds for everything mpv opens while it plays, since the address
 can lead elsewhere: a redirect, a playlist entry, an HLS variant or segment.
-`readstr play` runs a proxy on 127.0.0.1 that every one of mpv's connections
-goes through (`--http-proxy`): plain http requests and https `CONNECT`
+`readstr play` runs a proxy on 127.0.0.1 that mpv's http and https requests
+go through (`--http-proxy`): plain http requests and https `CONNECT`
 tunnels, on ports 80 and 443 only, each checked as the thumbnails are and
 connected to the address checked. mpv's FFmpeg may open only the protocols
-that go through that proxy (`http`, `https`, and the `tls`, `tcp`,
-`httpproxy`, `crypto`, and `data` under them) and demux only web video and
+those requests use (`http`, `https`, and the `tls`, `tcp`, `httpproxy`,
+`crypto`, and `data` under them) and demux only web video and
 audio formats (mp4, WebM, HLS, DASH, MPEG-TS and the like, never `rtsp`,
 `sdp`, or `rtp`), its yt-dlp hook is off (`--ytdl=no`), and `no_proxy` is
 removed from its environment. The whitelisted `tcp`, `tls`, and
 `httpproxy` could still name a host on the local network directly in a
 playlist or manifest, so mpv and whatever it runs are confined with
 Landlock 4 or later (Linux 6.7) to TCP connections to the proxy's port, on
-any address, since Landlock rules name ports only. Without Landlock, or a
-readstr built against older kernel headers, `readstr play` refuses to run
-mpv and Play says why in the status bar. These options come after your
+any address, since Landlock rules name ports only: a listener on that port
+elsewhere on the local network stays reachable, though the port is random.
+Without Landlock, or a readstr built against older kernel headers,
+`readstr play` refuses to run mpv and Play says why in the status bar. These options come after your
 `mpv.conf` and outrank it, but mpv applies auto profiles (`[protocol.*]`,
 `[extension.*]`, and conditional ones) per file over them, and an mpv
 script can change them while the video plays; Landlock still limits TCP
