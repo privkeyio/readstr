@@ -18615,21 +18615,28 @@ private slots:
     void videoProxyWaitsForAClientThatKeepsReading()
     {
         // The proxy sees a client's progress only when the kernel takes more
-        // of what is queued for it, which on loopback it does every hundred
-        // KB or so; the client's pace makes that a few dozen milliseconds,
-        // far within the interval. The proxy's buffer, though, takes the
-        // client more than the interval to read once the host is done, and
-        // the body is more than that buffer and the kernel's (some 3 MB for
-        // a client that is behind) hold together, so the buffer is full then.
-        const qint64 size = 10 * 1024 * 1024;
+        // of what is queued for it. Linux grows that send buffer to tcp_wmem's
+        // default maximum of 4 MiB, holds some 3 MB in it, and takes more only
+        // once about 0.7 MB has drained, which the client's pace below makes
+        // some 50 milliseconds, far within the interval. What the proxy has
+        // queued for the client, though, takes the client several intervals
+        // to read once the host is done: the body is more than the client's
+        // window, the kernel's 3 MB and the proxy's 16 MiB queue hold
+        // together, so that queue is full when the host's last byte is read,
+        // and only the client's progress keeps the connection open then.
+        const qint64 size = 32 * 1024 * 1024;
         FakeHttpServer server;
-        server.serve("/big", QByteArray(size, 'v'), "video/mp4");
+        server.route("/big", [size](const FakeHttpServer::Request &) {
+            FakeHttpServer::Response response{200, {{"Content-Type", "video/mp4"}}, {}};
+            response.stream = size;
+            return response;
+        });
         const QHostAddress local(QHostAddress::LocalHost);
         FakeResolver resolver([&local](const QString &) { return QList<QHostAddress>{local}; }, {local});
         VideoProxy proxy;
         VideoProxy::Limits limits;
         limits.idleTimeoutMs = 500;
-        limits.bufferBytes = 4 * 1024 * 1024;
+        limits.bufferBytes = 16 * 1024 * 1024;
         proxy.setLimits(limits);
         QVERIFY(proxy.listen());
         const QByteArray request =
@@ -18640,7 +18647,7 @@ private slots:
         // few of loopback's 64 KB segments, since one smaller than a segment
         // makes the sender wait a fifth of a second or more each time. Set
         // once connected, since Qt drops the option while there is no socket.
-        const qint64 step = 16 * 1024;
+        const qint64 step = 64 * 1024;
         const int window = 256 * 1024;
         const auto open = [&proxy, step, window](QTcpSocket &socket) {
             socket.setReadBufferSize(step);
@@ -18651,35 +18658,61 @@ private slots:
             return true;
         };
 
-        // Slow but steady: 16 KiB every 5 milliseconds, some 3 MB a second,
-        // so the proxy's 4 MiB take more than the interval to drain, yet no
-        // interval passes without a byte.
+        // Slow but steady: 64 KiB every 5 milliseconds, some 13 MB a second,
+        // so the proxy's 16 MiB and the kernel's 3 MB take more than three
+        // intervals to drain, yet no interval passes without a byte. The body
+        // is counted as it arrives rather than kept.
         QTcpSocket slow;
         QVERIFY(open(slow));
         slow.write(request);
-        QByteArray received;
+        QByteArray head;
+        qint64 body = 0;
+        bool onlyBody = true;
+        const auto take = [&head, &body, &onlyBody](QByteArray chunk) {
+            if (!head.contains("\r\n\r\n")) {
+                head += chunk;
+                const qsizetype end = head.indexOf("\r\n\r\n");
+                if (end < 0)
+                    return;
+                chunk = head.mid(end + 4);
+                head.truncate(end + 4);
+            }
+            body += chunk.size();
+            onlyBody = onlyBody && chunk.count('x') == chunk.size();
+        };
         QElapsedTimer clock;
         clock.start();
         while (clock.elapsed() < 60000) {
             QTest::qWait(5);
-            received += slow.read(step);
+            take(slow.read(step));
             if (slow.state() == QAbstractSocket::UnconnectedState && slow.bytesAvailable() == 0)
                 break;
         }
-        received += slow.readAll();
+        take(slow.readAll());
         QVERIFY2(clock.elapsed() > 3 * limits.idleTimeoutMs, qPrintable(QString::number(clock.elapsed())));
-        const qsizetype body = received.indexOf("\r\n\r\n") + 4;
-        QVERIFY(body >= 4);
-        QCOMPARE(received.size() - body, size);
-        QCOMPARE(received.mid(body), QByteArray(size, 'v'));
+        QVERIFY2(head.startsWith("HTTP/1.1 200 "), head.left(200).constData());
+        QCOMPARE(body, size);
+        QVERIFY(onlyBody);
         QTRY_COMPARE(proxy.connections(), 0);
 
         // One that stops reading is still closed once the interval passes
         // without a byte moving, though first it is relaying: a 200 and some
-        // of the body arrive before it stops.
+        // of the body arrive before it stops. This body never ends, so the
+        // host cannot finish it while the client is stalled and only the
+        // interval can close the connection, and the default buffer fills
+        // within moments.
+        server.route("/endless", [](const FakeHttpServer::Request &) {
+            FakeHttpServer::Response response{200, {{"Content-Type", "video/mp4"}}, {}};
+            response.stream = std::numeric_limits<qint64>::max();
+            return response;
+        });
+        VideoProxy::Limits stalledLimits;
+        stalledLimits.idleTimeoutMs = limits.idleTimeoutMs;
+        proxy.setLimits(stalledLimits);
         QTcpSocket stalled;
         QVERIFY(open(stalled));
-        stalled.write(request);
+        stalled.write("GET http://video.example.invalid:" + QByteArray::number(server.serverPort())
+                      + "/endless HTTP/1.1\r\n\r\n");
         QByteArray start;
         QElapsedTimer started;
         started.start();
