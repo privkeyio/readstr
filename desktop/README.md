@@ -46,6 +46,8 @@ stay the same from run to run on the same machine.
 
 Run `build/readstr` (or `build/readstr open`) to open the window.
 
+What each release brings and its known issues are in [`RELEASE_NOTES.md`](RELEASE_NOTES.md).
+
 ## The window
 
 Sources on the left (All articles, Unread, Starred, the saved views, synced
