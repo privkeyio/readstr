@@ -76,15 +76,26 @@ int main(int argc, char *argv[]) {
     // backend loaded the library, and may have migrated it, before this
     // connection existed, so the bar is asked once now as well: a widget
     // that refused the older schema would otherwise wait for its next poll.
+    // A count still waiting on the timer when the app quits is sent at once,
+    // because the timer is destroyed with main and would never fire. The
+    // quit signal comes from inside app.exec(), while the timer and the path
+    // are still alive.
     QTimer barRecount;
     const QString omarchyShell = QStandardPaths::findExecutable(QStringLiteral("omarchy-shell"));
     if (!omarchyShell.isEmpty()) {
+        const auto recount = [omarchyShell] {
+            QProcess::startDetached(omarchyShell, {"-q", "readstr", "recount"});
+        };
         barRecount.setSingleShot(true);
         barRecount.setInterval(500);
-        QObject::connect(&barRecount, &QTimer::timeout, [omarchyShell] {
-            QProcess::startDetached(omarchyShell, {"-q", "readstr", "recount"});
-        });
+        QObject::connect(&barRecount, &QTimer::timeout, recount);
         QObject::connect(&backend, &Backend::unreadChanged, &barRecount, qOverload<>(&QTimer::start));
+        QObject::connect(&app, &QCoreApplication::aboutToQuit, &barRecount, [&barRecount, recount] {
+            if (barRecount.isActive()) {
+                barRecount.stop();
+                recount();
+            }
+        });
         barRecount.start();
     }
 
