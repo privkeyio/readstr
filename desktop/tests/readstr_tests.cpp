@@ -4778,20 +4778,8 @@ private slots:
     void catalogsKeepThePlaceholders()
     {
         static const QRegularExpression placeholder(QStringLiteral("%L?(?:n|\\d+)"));
-        const auto placeholders = [](const QString &text) {
-            QStringList found;
-            for (const auto &match : placeholder.globalMatch(text))
-                found << match.captured();
-            found.sort();
-            return found;
-        };
-        // The CLDR categories of each language's whole counts, in the
-        // order QJsonObject::keys() gives them.
-        static const QHash<QString, QStringList> categories{{"en", {"one", "other"}},
-                                                            {"da", {"one", "other"}},
-                                                            {"pt", {"many", "one", "other"}},
-                                                            {"pt-BR", {"many", "one", "other"}},
-                                                            {"ru", {"few", "many", "one", "other"}}};
+        const auto placeholders = [](const QString &text) { return placeholdersIn(text, placeholder); };
+        const QHash<QString, QStringList> &categories = pluralCategories();
         const QDir catalogs(QFileInfo(QFINDTESTDATA("../src/i18n/en.json")).absolutePath());
         QStringList wrong;
         for (const QFileInfo &info : catalogs.entryInfoList({"*.json"}, QDir::Files, QDir::Name)) {
@@ -4816,6 +4804,233 @@ private slots:
             }
         }
         QVERIFY2(wrong.isEmpty(), qPrintable(wrong.join("\n")));
+    }
+
+    // The bar widget speaks the window's languages, each catalog with every
+    // string English has, the plural forms its language tells apart, and
+    // English's placeholders.
+    void barWidgetCatalogsMatchTheWindows()
+    {
+        static const QRegularExpression placeholder(QStringLiteral("%\\d+"));
+        const auto placeholders = [](const QString &text) { return placeholdersIn(text, placeholder); };
+        const auto languages = [](const QString &directory) {
+            QStringList names;
+            for (const QFileInfo &info : QDir(directory).entryInfoList({"*.json"}, QDir::Files, QDir::Name))
+                names << info.completeBaseName();
+            return names;
+        };
+        const QString directory = QFileInfo(QFINDTESTDATA("../shell-plugin/i18n/en.json")).absolutePath();
+        QCOMPARE(languages(directory), languages(QFileInfo(QFINDTESTDATA("../src/i18n/en.json")).absolutePath()));
+        const auto load = [&directory](const QString &language) {
+            QFile file(directory + "/" + language + ".json");
+            if (!file.open(QIODevice::ReadOnly))
+                return QJsonObject();
+            return QJsonDocument::fromJson(file.readAll()).object();
+        };
+        const QJsonObject english = load("en");
+        QVERIFY(!english.isEmpty());
+        QStringList wrong;
+        for (const QString &language : languages(directory)) {
+            const QJsonObject catalog = load(language);
+            if (catalog.keys() != english.keys())
+                wrong << language + ": keys " + catalog.keys().join(", ");
+            for (auto it = english.begin(); it != english.end(); ++it) {
+                const QJsonValue value = catalog.value(it.key());
+                const QStringList expected =
+                    placeholders(it.value().isObject() ? it.value().toObject().value("other").toString()
+                                                       : it.value().toString());
+                QStringList texts;
+                if (it.value().isObject()) {
+                    const QJsonObject forms = value.toObject();
+                    if (forms.keys() != pluralCategories().value(language))
+                        wrong << QString("%1: %2: forms %3").arg(language, it.key(), forms.keys().join(", "));
+                    for (const QJsonValue &form : forms)
+                        texts << form.toString();
+                } else {
+                    texts << value.toString();
+                }
+                for (const QString &text : std::as_const(texts))
+                    if (text.isEmpty() || placeholders(text) != expected)
+                        wrong << QString("%1: %2: '%3'").arg(language, it.key(), text);
+            }
+        }
+        QVERIFY2(wrong.isEmpty(), qPrintable(wrong.join("\n")));
+    }
+
+    // The manifest passes the checks omarchy-plugin-validate makes, keeps
+    // out of the omarchy.* ids the shell reserves, and has the app's version.
+    void barWidgetManifestIsValid()
+    {
+        const QString path = QFINDTESTDATA("../shell-plugin/manifest.json");
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QJsonParseError error;
+        const QJsonObject manifest = QJsonDocument::fromJson(file.readAll(), &error).object();
+        QCOMPARE(error.error, QJsonParseError::NoError);
+        QVERIFY(manifest.value("schemaVersion").isDouble());
+        QCOMPARE(manifest.value("schemaVersion").toInt(), 1);
+        QCOMPARE(manifest.value("id").toString(), QString("readstr"));
+        QVERIFY(!manifest.value("name").toString().isEmpty());
+        QCOMPARE(manifest.value("version").toString(), QString(Cli::version));
+        QCOMPARE(manifest.value("kinds").toArray(), QJsonArray{"bar-widget"});
+        const QJsonObject entryPoints = manifest.value("entryPoints").toObject();
+        QCOMPARE(entryPoints.keys(), QStringList{"barWidget"});
+        const QString entry = entryPoints.value("barWidget").toString();
+        QVERIFY(!entry.startsWith('/') && !entry.contains(".."));
+        QVERIFY(QFileInfo(QFileInfo(path).dir(), entry).isFile());
+        const QStringList sections{"left", "centerBegin", "center", "centerEnd", "tray", "right"};
+        QVERIFY(sections.contains(manifest.value("barWidget").toObject().value("defaultSection").toString()));
+    }
+
+    // The bar widget, loaded with stand-ins for Omarchy's shell modules
+    // (tests/shell-stubs), so no command runs: it shows the count `readstr
+    // count --json` gives and nothing else from its output, reads it again
+    // when the window asks, once for every screen's bar, and opens Readstr
+    // on a click.
+    void barWidgetShowsTheUnreadCount()
+    {
+        QTest::failOnWarning(QRegularExpression("."));
+        QQmlEngine engine;
+        engine.addImportPath(QFINDTESTDATA("shell-stubs"));
+        QQmlComponent barComponent(&engine);
+        barComponent.setData("import QtQuick\n"
+                             "QtObject {\n"
+                             "  property bool vertical: false\n"
+                             "  property list<string> ran: []\n"
+                             "  property var widgets: []\n"
+                             "  function run(command) { ran = ran.concat([command]) }\n"
+                             "  function moduleWidgets(id) { return id === \"readstr\" ? widgets : [] }\n"
+                             "}\n",
+                             QUrl());
+        std::unique_ptr<QObject> bar(barComponent.create());
+        QVERIFY2(bar, qPrintable(barComponent.errorString()));
+        QQmlComponent widgetComponent(&engine, QUrl::fromLocalFile(QFINDTESTDATA("../shell-plugin/BarWidget.qml")));
+        const auto load = [&] {
+            return std::unique_ptr<QObject>(
+                widgetComponent.createWithInitialProperties({{"bar", QVariant::fromValue(bar.get())}}));
+        };
+        // One widget per screen, as the bar has.
+        const std::unique_ptr<QObject> widget = load();
+        QVERIFY2(widget, qPrintable(widgetComponent.errorString()));
+        const std::unique_ptr<QObject> other = load();
+        QVERIFY(other);
+        bar->setProperty("widgets", QVariantList{QVariant::fromValue(widget.get()), QVariant::fromValue(other.get())});
+        const auto child = [](QObject *parent, const char *property) -> QObject * {
+            for (QObject *object : parent->findChildren<QObject *>())
+                if (object->metaObject()->indexOfProperty(property) >= 0)
+                    return object;
+            return nullptr;
+        };
+        QObject *process = child(widget.get(), "starts");
+        QObject *otherProcess = child(other.get(), "starts");
+        QObject *ipc = child(widget.get(), "target");
+        QObject *otherIpc = child(other.get(), "target");
+        QObject *button = child(widget.get(), "labelText");
+        QObject *otherButton = child(other.get(), "labelText");
+        QObject *strings = child(widget.get(), "directory");
+        QVERIFY(process && otherProcess && ipc && otherIpc && button && otherButton && strings);
+        QCOMPARE(process->property("command").toStringList(), QStringList({"readstr", "count", "--json"}));
+        QCOMPARE(ipc->property("target").toString(), QString("readstr"));
+        QVERIFY(strings->property("directory").toUrl().toLocalFile().endsWith("/shell-plugin/i18n"));
+        const auto finish = [](QObject *run, int code, const QString &text) {
+            return QMetaObject::invokeMethod(run, "finish", Q_ARG(QVariant, code), Q_ARG(QVariant, text));
+        };
+        const auto showsOn = [](QObject *on, const QString &label, const QString &tooltip) {
+            return on->property("labelText").toString() == label && on->property("tooltipText").toString() == tooltip;
+        };
+        const auto shows = [&](const QString &label, const QString &tooltip) {
+            return showsOn(button, label, tooltip);
+        };
+
+        // The count is read as the widgets appear, by the first screen's
+        // alone, and every screen shows it.
+        QTRY_VERIFY(process->property("running").toBool());
+        QCOMPARE(process->property("starts").toInt(), 1);
+        QCOMPARE(otherProcess->property("starts").toInt(), 0);
+        QVERIFY(shows("", "Readstr"));
+        QVERIFY(finish(process, 0, "{\"unread\":3}\n"));
+        QVERIFY(shows("[3]", "bar.unread other [3]"));
+        QVERIFY(showsOn(otherButton, "[3]", "bar.unread other [3]"));
+        // A vertical bar has room for the icon alone.
+        bar->setProperty("vertical", true);
+        QVERIFY(shows("", "bar.unread other [3]"));
+        bar->setProperty("vertical", false);
+
+        // The window's recount, whichever widget's IPC target the shell
+        // picked, runs one count, in the first screen's widget, and every
+        // screen shows it.
+        QVERIFY(QMetaObject::invokeMethod(otherIpc, "recount"));
+        QCOMPARE(process->property("starts").toInt(), 2);
+        QCOMPARE(otherProcess->property("starts").toInt(), 0);
+        // One asked for while a count runs, which may have read the library
+        // before the change, runs once that count is done.
+        QVERIFY(QMetaObject::invokeMethod(ipc, "recount"));
+        QVERIFY(QMetaObject::invokeMethod(otherIpc, "recount"));
+        QCOMPARE(process->property("starts").toInt(), 2);
+        QVERIFY(finish(process, 0, "{\"unread\":2}"));
+        QVERIFY(shows("[2]", "bar.unread other [2]"));
+        QVERIFY(showsOn(otherButton, "[2]", "bar.unread other [2]"));
+        QCOMPARE(process->property("starts").toInt(), 3);
+        QVERIFY(finish(process, 0, "{\"unread\":1}"));
+        QVERIFY(shows("[1]", "bar.unread one [1]"));
+        QVERIFY(showsOn(otherButton, "[1]", "bar.unread one [1]"));
+        QCOMPARE(process->property("starts").toInt(), 3);
+        QVERIFY(!process->property("running").toBool());
+
+        // The minute's tick in another screen's widget runs no count of its
+        // own; it shows the first one's, as one on a screen plugged in later
+        // would.
+        QVERIFY(QMetaObject::invokeMethod(other.get(), "showCount", Q_ARG(QVariant, -1)));
+        QVERIFY(showsOn(otherButton, "", "Readstr"));
+        QVERIFY(QMetaObject::invokeMethod(other.get(), "refresh"));
+        QCOMPARE(otherProcess->property("starts").toInt(), 0);
+        QVERIFY(showsOn(otherButton, "[1]", "bar.unread one [1]"));
+        // When the first screen goes away, the next one counts.
+        bar->setProperty("widgets", QVariantList{QVariant::fromValue(other.get())});
+        QVERIFY(QMetaObject::invokeMethod(otherIpc, "recount"));
+        QCOMPARE(otherProcess->property("starts").toInt(), 1);
+        QCOMPARE(process->property("starts").toInt(), 3);
+        QVERIFY(finish(otherProcess, 0, "{\"unread\":7}"));
+        QVERIFY(showsOn(otherButton, "[7]", "bar.unread other [7]"));
+        QVERIFY(shows("[1]", "bar.unread one [1]"));
+        // A widget the bar has not listed yet counts for itself rather than
+        // wait on a counter that may not be there.
+        bar->setProperty("widgets", QVariantList{});
+        QVERIFY(QMetaObject::invokeMethod(widget.get(), "refresh"));
+        QCOMPARE(process->property("starts").toInt(), 4);
+        QVERIFY(finish(process, 0, "{\"unread\":1}"));
+        QVERIFY(shows("[1]", "bar.unread one [1]"));
+        bar->setProperty("widgets", QVariantList{QVariant::fromValue(widget.get()), QVariant::fromValue(other.get())});
+
+        // All read leaves the icon, which still says so.
+        QVERIFY(QMetaObject::invokeMethod(widget.get(), "refresh"));
+        QVERIFY(finish(process, 0, "{\"unread\":0}"));
+        QVERIFY(shows("", "bar.unread other [0]"));
+
+        // The output is untrusted: only a whole, non-negative count shows,
+        // and anything else, or a failed count, shows none.
+        const QList<std::pair<int, QString>> refused{{0, "<img src=\"https://example.invalid/t\">"},
+                                                     {0, ""},
+                                                     {0, "null"},
+                                                     {0, "[3]"},
+                                                     {0, "{\"unread\":-1}"},
+                                                     {0, "{\"unread\":1.5}"},
+                                                     {0, "{\"unread\":\"3\"}"},
+                                                     {0, "{\"unread\":1e400}"},
+                                                     {1, "{\"unread\":3}"}};
+        for (const auto &[code, text] : refused) {
+            QVERIFY(QMetaObject::invokeMethod(widget.get(), "refresh"));
+            QVERIFY(finish(process, 0, "{\"unread\":5}"));
+            QVERIFY(shows("[5]", "bar.unread other [5]"));
+            QVERIFY(QMetaObject::invokeMethod(widget.get(), "refresh"));
+            QVERIFY(finish(process, code, text));
+            QVERIFY2(shows("", "Readstr"), qPrintable(text));
+        }
+
+        QVERIFY(bar->property("ran").toStringList().isEmpty());
+        QVERIFY(QMetaObject::invokeMethod(button, "pressed", Q_ARG(int, Qt::LeftButton)));
+        QCOMPARE(bar->property("ran").toStringList(),
+                 QStringList{"omarchy-launch-or-focus '^readstr$' 'uwsm-app -- readstr'"});
     }
 
     // The ? overlay lists every shortcut of the window, so a new Shortcut
@@ -13106,6 +13321,158 @@ private slots:
         for (const Article &article : store.articles({}))
             QCOMPARE(article.read, article.feedId == first ? article.guid != "late" : article.guid == "second-b");
         QCOMPARE(backend.articles()->count(), 4);
+    }
+
+    // `readstr count` is what the bar widget runs every minute: the unread
+    // count All articles shows, from the library alone.
+    void cliCountsUnreadArticles()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        QString out, err;
+        QCOMPARE(run({"count"}, out, err), 0);
+        QCOMPARE(out, QString("0\n"));
+
+        seedLibrary();
+        out.clear();
+        QCOMPARE(run({"count"}, out, err), 0);
+        QCOMPARE(out, QString("4\n"));
+        out.clear();
+        QCOMPARE(run({"count", "--json"}, out, err), 0);
+        QCOMPARE(out, QString("{\"unread\":4}\n"));
+
+        QCOMPARE(rawExec(Paths::databaseFile(), "UPDATE items SET is_read = 1 WHERE guid = 'newest'"), QString());
+        // A hidden article, as a keyword filter leaves one, counts for
+        // nothing, as in the window.
+        QCOMPARE(rawExec(Paths::databaseFile(), "UPDATE items SET filter_flags = 1 WHERE guid = 'oldest'"), QString());
+        out.clear();
+        QCOMPARE(run({"count", "--json"}, out, err), 0);
+        QCOMPARE(out, QString("{\"unread\":2}\n"));
+        QVERIFY(err.isEmpty());
+
+        QCOMPARE(run({"count", "extra"}, out, err), 1);
+        QVERIFY(err.contains("count: takes no arguments"));
+        err.clear();
+        QCOMPARE(run({"count", "--unread"}, out, err), 1);
+        QVERIFY(err.contains("unknown option '--unread'"));
+    }
+
+    // `readstr count` runs unattended, so it only reads the library: it
+    // creates none, changes neither the file nor its mode, leaves one of
+    // another schema for the window to migrate, and reads one in WAL mode
+    // while the window is writing it.
+    void cliCountOnlyReadsTheLibrary()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        const QString home = dir.path() + "/home";
+        qputenv("READSTR_HOME", home.toUtf8());
+        QString out, err;
+        QCOMPARE(run({"count", "--json"}, out, err), 0);
+        QCOMPARE(out, QString("{\"unread\":0}\n"));
+        QVERIFY(err.isEmpty());
+        QVERIFY(!QFileInfo::exists(home));
+
+        seedLibrary();
+        const QString path = Paths::databaseFile();
+        const int schema = rawCount(path, "PRAGMA user_version");
+        QVERIFY(schema > 0);
+        // No connection is left open, so SQLite has removed the -wal and
+        // -shm, which the read has to make for itself.
+        QVERIFY(!QFileInfo::exists(path + "-wal"));
+        QVERIFY(!QFileInfo::exists(path + "-shm"));
+        // Opening it for the window would make it 0600 again.
+        QVERIFY(QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner | QFile::ReadGroup));
+        const QByteArray bytes = fixtureAt(path);
+        out.clear();
+        QCOMPARE(run({"count"}, out, err), 0);
+        QCOMPARE(out, QString("4\n"));
+        QVERIFY(err.isEmpty());
+        QCOMPARE(fixtureAt(path), bytes);
+        QVERIFY(QFile::permissions(path).testFlag(QFile::ReadGroup));
+
+        // The window holds the write lock with a change not committed yet:
+        // the count reads what was committed, without waiting, and the
+        // change once it is.
+        {
+            QSqlDatabase writer = QSqlDatabase::addDatabase("QSQLITE", "countWriter");
+            writer.setDatabaseName(path);
+            QVERIFY(writer.open());
+            QSqlQuery query(writer);
+            QVERIFY(query.exec("PRAGMA journal_mode") && query.next());
+            QCOMPARE(query.value(0).toString(), QString("wal"));
+            QVERIFY(query.exec("BEGIN IMMEDIATE"));
+            QVERIFY(query.exec("UPDATE items SET is_read = 1 WHERE guid = 'newest'"));
+            QElapsedTimer waited;
+            waited.start();
+            out.clear();
+            QCOMPARE(run({"count"}, out, err), 0);
+            QCOMPARE(out, QString("4\n"));
+            QVERIFY(waited.elapsed() < 2000);
+            QVERIFY(query.exec("COMMIT"));
+            out.clear();
+            QCOMPARE(run({"count"}, out, err), 0);
+            QCOMPARE(out, QString("3\n"));
+            QVERIFY2(err.isEmpty(), qPrintable(err));
+            query = QSqlQuery();
+            writer.close();
+        }
+        QSqlDatabase::removeDatabase("countWriter");
+
+        // A library an upgrade left at an older schema, or a newer readstr
+        // wrote, is refused and left as it is.
+        for (const int other : {schema - 1, schema + 1}) {
+            QCOMPARE(rawExec(path, QString("PRAGMA user_version = %1").arg(other)), QString());
+            out.clear();
+            err.clear();
+            QCOMPARE(run({"count", "--json"}, out, err), 1);
+            QVERIFY(out.isEmpty());
+            QVERIFY2(err.contains(other < schema ? "open Readstr once to update it" : "newer readstr"),
+                     qPrintable(err));
+            QCOMPARE(rawCount(path, "PRAGMA user_version"), other);
+        }
+        QCOMPARE(rawExec(path, QString("PRAGMA user_version = %1").arg(schema)), QString());
+
+        // As for the window, the library may not be a symlink.
+        QVERIFY(QFile::rename(path, path + ".real"));
+        QVERIFY(QFile::link(path + ".real", path));
+        out.clear();
+        err.clear();
+        QCOMPARE(run({"count"}, out, err), 1);
+        QVERIFY2(err.contains("cannot open"), qPrintable(err));
+        QVERIFY(out.isEmpty());
+    }
+
+    // The window tells the bar widget when the unread count changes, and
+    // only then.
+    void backendAnnouncesTheUnreadCount()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        seedLibrary();
+        Backend backend;
+        QSignalSpy announced(&backend, &Backend::unreadChanged);
+        // Opening an article reads it.
+        backend.selectArticle(0);
+        QTRY_COMPARE(announced.size(), 1);
+        QCOMPARE(announced.takeFirst().at(0).toInt(), 3);
+
+        backend.toggleRead();
+        QTRY_COMPARE(announced.size(), 1);
+        QCOMPARE(announced.takeFirst().at(0).toInt(), 4);
+        backend.toggleStar();
+        Store store;
+        QVERIFY(store.open());
+        QTRY_COMPARE(store.counts()->starred, 1);
+        backend.toggleRead();
+        QTRY_COMPARE(announced.size(), 1);
+        QCOMPARE(announced.takeFirst().at(0).toInt(), 3);
+
+        backend.markViewRead();
+        QTRY_COMPARE(announced.size(), 1);
+        QCOMPARE(announced.takeFirst().at(0).toInt(), 0);
     }
 
     void backendOpensOnlyWebLinks()
@@ -26513,6 +26880,29 @@ private:
         if (!error.isEmpty())
             qWarning("%s", qPrintable(error));
         return count;
+    }
+
+    // The placeholders `pattern` finds in `text`, sorted, so a translation
+    // that moves them about still has the ones its English string has.
+    static QStringList placeholdersIn(const QString &text, const QRegularExpression &pattern)
+    {
+        QStringList found;
+        for (const auto &match : pattern.globalMatch(text))
+            found << match.captured();
+        found.sort();
+        return found;
+    }
+
+    // The CLDR categories of each catalog language's whole counts, in the
+    // order QJsonObject::keys() gives them.
+    static const QHash<QString, QStringList> &pluralCategories()
+    {
+        static const QHash<QString, QStringList> categories{{"en", {"one", "other"}},
+                                                            {"da", {"one", "other"}},
+                                                            {"pt", {"many", "one", "other"}},
+                                                            {"pt-BR", {"many", "one", "other"}},
+                                                            {"ru", {"few", "many", "one", "other"}}};
+        return categories;
     }
 
     static int run(const QStringList &arguments, QString &out, QString &err)

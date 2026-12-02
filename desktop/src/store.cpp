@@ -634,21 +634,9 @@ bool Store::open(const QString &path) {
     if (!restricted)
         return fail(QStringLiteral("cannot restrict %1").arg(path));
 
-    if (!QSqlDatabase::isDriverAvailable(QStringLiteral("QSQLITE")))
-        return fail(QStringLiteral("Qt's SQLite driver is not installed"));
-    if (!m_db.isValid())
-        m_db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), m_connection);
-    m_db.close();
-    m_db.setDatabaseName(path);
-    if (!m_db.open())
-        return fail(QStringLiteral("cannot open %1: %2").arg(path, m_db.lastError().text()));
-
+    if (!connect(path, false))
+        return false;
     StoreQuery query(m_db);
-    // The window and the headless commands may use the database at the same
-    // time; WAL lets one read while the other writes, and the busy timeout
-    // waits out a short write instead of failing.
-    if (!query.exec(QStringLiteral("PRAGMA busy_timeout = 5000")))
-        return fail(query.lastError().text());
     // Switching a fresh file to WAL needs it to itself, and SQLite answers
     // with the old mode rather than waiting when another connection is
     // opening it too, so the switch is retried for as long as a busy write.
@@ -686,6 +674,99 @@ bool Store::open(const QString &path) {
     if (!query.exec(QStringLiteral("DROP TABLE temp.readstr_fts_check")))
         return fail(query.lastError().text());
     return migrate();
+}
+
+bool Store::connect(const QString &path, bool readOnly) {
+    if (!QSqlDatabase::isDriverAvailable(QStringLiteral("QSQLITE")))
+        return fail(QStringLiteral("Qt's SQLite driver is not installed"));
+    if (!m_db.isValid())
+        m_db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), m_connection);
+    m_db.close();
+    m_db.setDatabaseName(path);
+    // Read-only also keeps SQLite from creating the file, and NOFOLLOW from
+    // opening a symlink put in its place since openReadOnly() checked it.
+    m_db.setConnectOptions(readOnly ? QStringLiteral("QSQLITE_OPEN_READONLY;QSQLITE_OPEN_NOFOLLOW") : QString());
+    if (!m_db.open())
+        return fail(QStringLiteral("cannot open %1: %2").arg(path, m_db.lastError().text()));
+
+    StoreQuery query(m_db);
+    // The window and the headless commands may use the database at the same
+    // time; WAL lets one read while the other writes, and the busy timeout
+    // waits out a short write instead of failing.
+    if (!query.exec(QStringLiteral("PRAGMA busy_timeout = 5000")))
+        return fail(query.lastError().text());
+    return true;
+}
+
+Store::ReadOnly Store::openReadOnly() {
+    const QString path = Paths::databaseFile();
+    if (path.isEmpty()) {
+        fail(QStringLiteral("no data directory: READSTR_HOME must be an absolute path, or unset it and set "
+                            "XDG_DATA_HOME"));
+        return ReadOnly::Failed;
+    }
+    return openReadOnly(path);
+}
+
+Store::ReadOnly Store::openReadOnly(const QString &path) {
+    m_error.clear();
+    const auto failed = [this](const QString &message) {
+        fail(message);
+        return ReadOnly::Failed;
+    };
+    const auto failedToOpen = [&failed](const QString &where, int error) {
+        return failed(QStringLiteral("cannot open %1: %2").arg(where, QString::fromLocal8Bit(std::strerror(error))));
+    };
+    // The same checks open() makes before it touches anything, less what
+    // would change the library: neither the directory nor the file may be a
+    // symlink or belong to someone else, so nobody can point this read at
+    // another file, and neither is created or chmodded. O_NONBLOCK keeps a
+    // FIFO in the library's place from holding the open, and so the bar's
+    // count, until something writes to it; the fstat below refuses it.
+    const QString directory = QFileInfo(path).absolutePath();
+    const int directoryFd =
+        ::open(QFile::encodeName(directory).constData(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (directoryFd < 0) {
+        const int directoryErrno = errno;
+        return directoryErrno == ENOENT ? ReadOnly::Missing : failedToOpen(directory, directoryErrno);
+    }
+    struct stat info;
+    if (::fstat(directoryFd, &info) != 0 || info.st_uid != ::getuid()) {
+        ::close(directoryFd);
+        return failed(QStringLiteral("%1 is not a directory owned by this user").arg(directory));
+    }
+    const int fd = ::openat(directoryFd, QFile::encodeName(QFileInfo(path).fileName()).constData(),
+                            O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    const int openErrno = errno;
+    ::close(directoryFd);
+    if (fd < 0)
+        return openErrno == ENOENT ? ReadOnly::Missing : failedToOpen(path, openErrno);
+    const bool fileOk = ::fstat(fd, &info) == 0 && S_ISREG(info.st_mode) && info.st_uid == ::getuid();
+    ::close(fd);
+    if (!fileOk)
+        return failed(QStringLiteral("%1 is not a regular file owned by this user").arg(path));
+
+    // A read-only connection still reads a WAL library while the window
+    // writes it: SQLite opens the -shm, and makes the -wal and -shm when the
+    // window has none, as the same user may in the library's directory.
+    if (!connect(path, true))
+        return ReadOnly::Failed;
+    // A library of another schema is left for the window to migrate: a
+    // query of this readstr's could fail on it, or read columns that mean
+    // something else.
+    const int version = schemaVersion();
+    if (version < 0)
+        return failed(QStringLiteral("cannot read the schema version of %1").arg(path));
+    if (version > migrations.size())
+        return failed(QStringLiteral("the library was written by a newer readstr (schema %1, this one knows %2)")
+                          .arg(version)
+                          .arg(migrations.size()));
+    if (version < migrations.size())
+        return failed(QStringLiteral("the library has schema %1, older than the %2 this readstr knows; open Readstr "
+                                     "once to update it")
+                          .arg(version)
+                          .arg(migrations.size()));
+    return ReadOnly::Opened;
 }
 
 int Store::schemaVersion() {

@@ -335,6 +335,15 @@ public:
     // 0600, and refuses when Paths has no usable location.
     bool open();
     bool open(const QString &path);
+    // Opens an existing library to read it and nothing else, for a command
+    // that runs unattended (`readstr count`) and so must neither create a
+    // library, change its mode or journal, nor migrate it under a window
+    // that may be an older readstr. Missing when there is no library file
+    // (lastError() is then empty); Failed when it cannot be read, or its
+    // schema is not exactly the one this readstr knows.
+    enum class ReadOnly { Opened, Missing, Failed };
+    ReadOnly openReadOnly();
+    ReadOnly openReadOnly(const QString &path);
     QString lastError() const { return m_error; }
     int schemaVersion();
 
@@ -670,6 +679,9 @@ public:
     static constexpr int maxQueryTerms = 16;
 
 private:
+    // Opens the SQLite connection to `path`, read-only or not, with the
+    // busy timeout both opens need.
+    bool connect(const QString &path, bool readOnly);
     bool migrate();
     bool begin();
     bool commit();

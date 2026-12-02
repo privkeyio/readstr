@@ -4,10 +4,13 @@
 #include <QGuiApplication>
 #include <QIcon>
 #include <QLocale>
+#include <QProcess>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
+#include <QStandardPaths>
 #include <QTextStream>
+#include <QTimer>
 #include <QUrl>
 #include <cstdio>
 
@@ -64,6 +67,22 @@ int main(int argc, char *argv[]) {
     SecretServiceKeyStore keyStore;
     Backend backend(&picker);
     backend.setKeyStore(&keyStore);
+
+    // The Omarchy bar widget reads the unread count every minute; a change
+    // made here asks it to read it now. `omarchy-shell -q` stays quiet and
+    // succeeds when no shell or widget is listening, nothing waits for it,
+    // and the timer turns a burst of reading into one call. The path found
+    // here is the one run, so the call does not search PATH again.
+    QTimer barRecount;
+    const QString omarchyShell = QStandardPaths::findExecutable(QStringLiteral("omarchy-shell"));
+    if (!omarchyShell.isEmpty()) {
+        barRecount.setSingleShot(true);
+        barRecount.setInterval(500);
+        QObject::connect(&barRecount, &QTimer::timeout, [omarchyShell] {
+            QProcess::startDetached(omarchyShell, {"-q", "readstr", "recount"});
+        });
+        QObject::connect(&backend, &Backend::unreadChanged, &barRecount, qOverload<>(&QTimer::start));
+    }
 
     // Feeds are fetched in C++; QML reaches no network at all, so nothing in
     // an article can load a remote resource.
