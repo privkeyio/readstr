@@ -51,6 +51,7 @@ void usage(QTextStream &stream) {
               "       readstr unsubscribe ID\n"
               "       readstr refresh [--feed ID] [--json]\n"
               "       readstr read|unread|star|unstar ID...\n"
+              "       readstr count [--json]\n"
               "       readstr import FILE.opml [--json]\n"
               "       readstr export [FILE]\n"
               "       readstr sync [--json]\n"
@@ -673,6 +674,38 @@ int version(const QString &command, const QStringList &arguments, QTextStream &o
     return 0;
 }
 
+// The number of unread articles, as the window's All articles shows it. The
+// bar widget runs this every minute, unattended, so it opens the library
+// read-only and fetches nothing: no library yet counts 0 and creates none,
+// and one of another schema fails until the window has migrated it, rather
+// than being migrated under a window that may still be the older readstr.
+int count(const QString &command, const QStringList &arguments, QTextStream &out, QTextStream &err) {
+    Options options;
+    if (!parseOptions(command, arguments, {"--json"}, {}, options, err))
+        return 1;
+    if (!options.positional.isEmpty())
+        return fail(command, "takes no arguments", err);
+    Store store;
+    std::optional<LibraryCounts> counts;
+    switch (store.openReadOnly()) {
+    case Store::ReadOnly::Missing:
+        counts = LibraryCounts{};
+        break;
+    case Store::ReadOnly::Failed:
+        return fail(command, store.lastError(), err);
+    case Store::ReadOnly::Opened:
+        counts = store.counts();
+        break;
+    }
+    if (!counts)
+        return fail(command, store.lastError(), err);
+    if (options.json)
+        printJson(QJsonObject{{"unread", counts->unread}}, out);
+    else
+        out << counts->unread << "\n";
+    return 0;
+}
+
 // Lists the settings, or sets one, which a running window picks up as it lands.
 int settings(const QString &command, const QStringList &arguments, QTextStream &out, QTextStream &err) {
     Options options;
@@ -1156,6 +1189,7 @@ constexpr Command commands[] = {
     {"unread", setFlag},
     {"star", setFlag},
     {"unstar", setFlag},
+    {"count", count},
     {"import", importOpml},
     {"export", exportOpml},
     {"sync", sync},

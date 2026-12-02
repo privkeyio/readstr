@@ -210,7 +210,7 @@ readstr feeds [--json]                         readstr subscribe <url|npub|nprof
 readstr articles [--feed ID] [--unread] [--limit N]   readstr unsubscribe <id>
 readstr article <id>                           readstr read|unread|star <id...>
 readstr search <query>                         readstr refresh [--feed ID]
-readstr unread --json   → {"total":N,"byFeed":{...}}   (bar widget)
+readstr count --json    → {"unread":N}                  (bar widget)
 readstr import <file.opml> | export            readstr sync pull|push|status
 readstr skill install                          (bundled agent skill)
 readstr play [--] <url>                        (the window's Play: mpv behind a proxy that refuses local addresses)
@@ -220,13 +220,15 @@ As omafeed does, the README and the bundled skill say that article content is un
 
 ---
 
-## 6. Omarchy bar plugin — `readstr-bar` (separate repo)
+## 6. Omarchy bar plugin — `desktop/shell-plugin` (in the package)
 
-Copy omafeed-bar's shape: `manifest.json`, `Widget.qml`, `Model.js`. It shells out to
-`readstr unread --json` every `pollSeconds` (60), has a `recount` IPC, and a click opens or focuses
-the app (`hyprctl dispatch focuswindow class:readstr || readstr`). It never touches the DB.
-Validate with `omarchy plugin validate`, and install with
-`omarchy plugin add <git-url> --enable`.
+After omafeed-bar's shape: `manifest.json` and `BarWidget.qml`. It shells out to
+`readstr count --json` every 60 s (`readstr unread` already marks articles unread), has a
+`recount` IPC that the window calls when its unread count changes, and a click opens or focuses
+the app (`omarchy-launch-or-focus`). It never touches the DB, and `readstr count` opens it read-only:
+no library yet counts 0, and one of an older schema fails until the window migrates it. The package installs it in
+`/usr/share/readstr/shell-plugin`, since Omarchy loads plugins only from
+`~/.config/omarchy/plugins`; the user links it there and runs `omarchy plugin enable readstr`.
 
 ---
 
@@ -240,7 +242,7 @@ Validate with `omarchy plugin validate`, and install with
 | **3. Read-only sync** | npub login, pull 30404/30405/30406 and merge | Same subscriptions and read state as the web app for the same npub |
 | **4. Publishing sync** | Signer abstraction, NIP-46 bunker, Secret Service nsec, publish on change | Change on desktop → visible on web, and the other way round |
 | **5. Polish** | Search (FTS5), saved views and keyword filters, categories/tags management, undo, remote-image toggle, translations, offscreen screenshot for README | Language switch and theme switch look right. `?` lists everything |
-| **6. Ship** | `readstr-bar` plugin, `desktop-v0.1.0` tag + GitHub release, PR to `omacom/omarchy-pkgs` | `omarchy pkg add readstr` works |
+| **6. Ship** | Bar widget, `desktop-v0.1.0` tag + GitHub release, PR to `omacom/omarchy-pkgs` | `omarchy pkg add readstr` works |
 | **7. Readstr account (optional, paid)** | `RemoteStore`, NIP-98 client, Flash checkout hand-off, `getStatus` check, server-only extras | A paid npub unlocks the extras on desktop. An unpaid or offline user loses nothing from Phases 1–6 |
 
 Testing at every phase: `bin/test` (Qt Test, offscreen, temp `READSTR_HOME`), with

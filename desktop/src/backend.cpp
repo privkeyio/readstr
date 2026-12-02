@@ -410,7 +410,10 @@ void Backend::reloadLibrary() {
         feeds = m_store.feeds();
         if (!m_store.lastError().isEmpty())
             setStatus(tr("Cannot read the library: %1").arg(m_store.lastError()), true);
-        counts = m_store.counts().value_or(LibraryCounts{});
+        const std::optional<LibraryCounts> read = m_store.counts();
+        counts = read.value_or(LibraryCounts{});
+        if (read)
+            setUnread(read->unread);
         hideRemoving(feeds);
         loadViews();
     }
@@ -428,6 +431,13 @@ void Backend::reloadLibrary() {
     loadArticles();
 }
 
+void Backend::setUnread(int unread) {
+    if (unread == m_unread)
+        return;
+    m_unread = unread;
+    emit unreadChanged(unread);
+}
+
 void Backend::hideRemoving(QList<Feed> &feeds) const {
     if (!m_removing.isEmpty())
         feeds.removeIf([this](const Feed &feed) { return m_removing.contains(feed.id); });
@@ -440,6 +450,7 @@ void Backend::reloadCounts() {
     const auto counts = m_store.counts();
     if (!counts || !m_store.lastError().isEmpty())
         return;
+    setUnread(counts->unread);
     hideRemoving(feeds);
     // Another process can add, rename, or remove feeds, or pull saved
     // views, which moves rows; the selection follows its source rather

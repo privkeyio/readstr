@@ -4,10 +4,13 @@
 #include <QGuiApplication>
 #include <QIcon>
 #include <QLocale>
+#include <QProcess>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
+#include <QStandardPaths>
 #include <QTextStream>
+#include <QTimer>
 #include <QUrl>
 #include <cstdio>
 
@@ -64,6 +67,37 @@ int main(int argc, char *argv[]) {
     SecretServiceKeyStore keyStore;
     Backend backend(&picker);
     backend.setKeyStore(&keyStore);
+
+    // The Omarchy bar widget reads the unread count every minute; a change
+    // made here asks it to read it now. `omarchy-shell -q` stays quiet and
+    // succeeds when no shell or widget is listening, nothing waits for it,
+    // and the timer turns a burst of reading into one call. The path found
+    // here is the one run, so the call does not search PATH again. The
+    // backend loaded the library, and may have migrated it, before this
+    // connection existed, so the bar is asked once now as well: a widget
+    // that refused the older schema would otherwise wait for its next poll.
+    // A count still waiting on the timer when the app quits is sent at once,
+    // because the timer is destroyed with main and would never fire. The
+    // quit signal comes from inside app.exec(), while the timer and the path
+    // are still alive.
+    QTimer barRecount;
+    const QString omarchyShell = QStandardPaths::findExecutable(QStringLiteral("omarchy-shell"));
+    if (!omarchyShell.isEmpty()) {
+        const auto recount = [omarchyShell] {
+            QProcess::startDetached(omarchyShell, {"-q", "readstr", "recount"});
+        };
+        barRecount.setSingleShot(true);
+        barRecount.setInterval(500);
+        QObject::connect(&barRecount, &QTimer::timeout, recount);
+        QObject::connect(&backend, &Backend::unreadChanged, &barRecount, qOverload<>(&QTimer::start));
+        QObject::connect(&app, &QCoreApplication::aboutToQuit, &barRecount, [&barRecount, recount] {
+            if (barRecount.isActive()) {
+                barRecount.stop();
+                recount();
+            }
+        });
+        barRecount.start();
+    }
 
     // Feeds are fetched in C++; QML reaches no network at all, so nothing in
     // an article can load a remote resource.

@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "readstr",
+  "name": "Readstr",
+  "version": "0.1.0",
+  "author": "Readstr",
+  "description": "Unread articles in Readstr",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Readstr",
+    "description": "Unread articles in Readstr; click to open it",
+    "category": "Info",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

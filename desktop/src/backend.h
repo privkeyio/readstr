@@ -558,6 +558,9 @@ signals:
     void statusChanged();
     void undoChanged();
     void viewsChanged();
+    // The library's unread count, as All articles shows it, is now `unread`;
+    // main() tells the Omarchy bar widget, so it need not wait to poll.
+    void unreadChanged(int unread);
     // The write of a saveView() that returned true is done: `ok` when it
     // was saved, or else `problem` says why not.
     void viewSaved(bool ok, const QString &problem);
@@ -714,6 +717,7 @@ private:
     void changeFilterRules(const QList<KeywordFilter::Rule> &before, std::function<QString()> label);
     void reloadLibrary();
     void reloadCounts();
+    void setUnread(int unread);
     // Reads the saved views again; true when they changed. Editing views
     // writes them through the worker (changeViews()) and then reloads the
     // library, which shows them and moves the selection off a view that is
@@ -898,6 +902,8 @@ private:
     // selected view of tags whose feeds change lists theirs.
     QHash<qint64, QStringList> m_feedTags;
     int m_feedCount = 0;
+    // The unread count last announced by unreadChanged(), -1 before the first.
+    int m_unread = -1;
     int m_sourceIndex = 0;
     // Counts the sources selected (selectSource()), so a rename that ends
     // after the user picked another follows its source only if not.

@@ -1,5 +1,6 @@
 pkgname=readstr
-# Bump together with VERSION in src/sources.pri.
+# Bump together with VERSION in src/sources.pri and the version in
+# shell-plugin/manifest.json.
 pkgver=0.1.0
 pkgrel=1
 pkgdesc='Read RSS, Nostr, and video subscriptions in an Omarchy window'
@@ -46,4 +47,10 @@ package() {
   install -Dm644 "$startdir/../LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 "$startdir/readstr.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/readstr.svg"
   install -Dm644 "$startdir/readstr.desktop" "$pkgdir/usr/share/applications/readstr.desktop"
+  # Omarchy finds shell plugins only under ~/.config/omarchy/plugins, which a
+  # package cannot write, so the bar widget is shipped here for the user to
+  # link there (see the README).
+  local plugin="$pkgdir/usr/share/readstr/shell-plugin"
+  install -Dm644 -t "$plugin" "$startdir/../shell-plugin/manifest.json" "$startdir/../shell-plugin/BarWidget.qml"
+  install -Dm644 -t "$plugin/i18n" "$startdir"/../shell-plugin/i18n/*.json
 }

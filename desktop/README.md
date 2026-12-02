@@ -581,6 +581,40 @@ again, so what only the web app keeps in it is not lost. The command line
 does not publish; a change made there goes out with the window's next
 publish.
 
+## Bar widget
+
+The package ships a widget for the Omarchy bar: an RSS icon with the number
+of unread articles beside it (as All articles counts them; none when every
+article is read, and the icon alone on a vertical bar), with the count in
+its tooltip in the Omarchy language. A click opens Readstr, or focuses its
+window if it is open.
+
+Omarchy loads shell plugins only from `~/.config/omarchy/plugins/`, so the
+package installs the widget in `/usr/share/readstr/shell-plugin/` and you
+link it in once, then put it in the bar (on the right; `omarchy bar move`
+puts it elsewhere):
+
+```sh
+ln -s /usr/share/readstr/shell-plugin ~/.config/omarchy/plugins/readstr
+omarchy plugin enable readstr
+```
+
+The link keeps the widget the package's, so an upgrade updates it (after
+`omarchy restart shell`), and `omarchy plugin remove readstr` takes the link
+away and leaves the package alone. If `enable` says the plugin is not known,
+the shell has not seen the link yet: run `omarchy-shell shell rescanPlugins`
+and enable it again.
+
+The widget never opens the library itself. It runs `readstr count --json`,
+which opens it read-only and never creates or updates it, when it appears and
+every minute after that (once for all the screens' bars), and the window asks
+it to count again as soon as the unread count changes there (500 ms after the
+last change, through `omarchy-shell -q readstr recount`, which does nothing
+when the widget is not in the bar). A change made from the command line shows
+within the minute; `omarchy-shell readstr recount` shows it at once. After an
+upgrade that changes the library, the widget shows the icon alone until
+Readstr has been opened once to update it.
+
 ## Command line
 
 Anything other than `open` runs headless, with no display needed. Every
@@ -608,6 +642,7 @@ those that take `--json` print one line of JSON whose shape is stable (below).
 | `readstr refresh [--feed ID] [--json]` | Fetch every feed (or one) now; exits 1 if any failed |
 | `readstr read ID...`, `unread ID...` | Mark articles read or unread |
 | `readstr star ID...`, `unstar ID...` | Star or unstar articles |
+| `readstr count [--json]` | Print the number of unread articles, as All articles shows it, for the bar widget and scripts; opens the library read-only, prints 0 when there is none yet, and exits 1 until the window has updated one an upgrade left behind |
 | `readstr import FILE.opml [--json]` | Add the feeds in an OPML file; folders become categories |
 | `readstr export [FILE]` | Write the subscriptions as OPML to FILE, or to stdout |
 | `readstr sync login NPUB [--drop-views]` | Sync with an npub or nprofile from now on (public key only); exits 1 when the saved views belong to another npub, or the categories and tags hold its changes not published yet, unless `--drop-views` removes them, mute words and unpublished edits included |
@@ -709,6 +744,9 @@ ISO 8601 (`2026-11-19T20:57:14Z`), and anything unknown is `null`.
 // "action" "hide", "highlight", or "mark-read")
 [{"id": "…", "enabled": true, "order": 0, "target": "title", "type": "word",
   "pattern": "sponsored", "caseSensitive": false, "action": "hide"}]
+
+// readstr count --json (articles a keyword filter hides are not counted)
+{"unread": 20}
 
 // readstr settings --json (every setting, with its default when not set)
 {"loadRemoteImages": false}
