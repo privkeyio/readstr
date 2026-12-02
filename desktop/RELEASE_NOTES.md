@@ -27,9 +27,12 @@ Readstr web app over Nostr when you give it an npub.
   changes.
 - Syncs with the web app over Nostr. It pulls the subscription list, read
   articles, and saved views (kinds 30404, 30405, 30406) with only your npub.
-  It publishes them too once you store your signing key in the desktop
-  keyring (Secret Service) or pair a NIP-46 remote signer such as Amber, and
-  press "Publish now" once for that npub. Nothing is published before that.
+  It publishes the subscription list and saved views too once you store your
+  signing key in the desktop keyring (Secret Service) or pair a NIP-46 remote
+  signer such as Amber, and press "Publish now" once for that npub. Read
+  articles are published only if you also tick "Also publish my read
+  articles (public)" in the Sync dialog, which is off by default because the
+  list is public. Nothing is published before that.
 - Refreshes feeds when the window opens and about every 30 minutes while it
   stays open. Nothing refreshes while the window is closed.
 - Has a headless command line (`readstr feeds`, `articles`, `search`,
