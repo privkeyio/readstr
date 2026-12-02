@@ -13434,14 +13434,47 @@ private slots:
         }
         QCOMPARE(rawExec(path, QString("PRAGMA user_version = %1").arg(schema)), QString());
 
-        // As for the window, the library may not be a symlink.
+        // A home reached through a symlink, as a linked ~/.local/share is,
+        // opens as it does for the window, the -wal and -shm included: the
+        // count reads past a write the window has not committed.
+        const QString linkedHome = dir.path() + "/linked-home";
+        QVERIFY(QFile::link(home, linkedHome));
+        qputenv("READSTR_HOME", linkedHome.toUtf8());
+        QVERIFY(QFileInfo(Paths::databaseFile()).absolutePath() != QFileInfo(path).absolutePath());
+        {
+            QSqlDatabase writer = QSqlDatabase::addDatabase("QSQLITE", "linkedWriter");
+            writer.setDatabaseName(path);
+            QVERIFY(writer.open());
+            QSqlQuery query(writer);
+            QVERIFY(query.exec("BEGIN IMMEDIATE"));
+            QVERIFY(query.exec("UPDATE items SET is_read = 1 WHERE guid = 'oldest'"));
+            out.clear();
+            err.clear();
+            QCOMPARE(run({"count", "--json"}, out, err), 0);
+            QCOMPARE(out, QString("{\"unread\":3}\n"));
+            QVERIFY2(err.isEmpty(), qPrintable(err));
+            QVERIFY(query.exec("COMMIT"));
+            out.clear();
+            QCOMPARE(run({"count", "--json"}, out, err), 0);
+            QCOMPARE(out, QString("{\"unread\":2}\n"));
+            QVERIFY2(err.isEmpty(), qPrintable(err));
+            query = QSqlQuery();
+            writer.close();
+        }
+        QSqlDatabase::removeDatabase("linkedWriter");
+
+        // As for the window, the library may not be a symlink, whether the
+        // home is reached through one or not.
         QVERIFY(QFile::rename(path, path + ".real"));
         QVERIFY(QFile::link(path + ".real", path));
-        out.clear();
-        err.clear();
-        QCOMPARE(run({"count"}, out, err), 1);
-        QVERIFY2(err.contains("cannot open"), qPrintable(err));
-        QVERIFY(out.isEmpty());
+        for (const QString &through : {linkedHome, home}) {
+            qputenv("READSTR_HOME", through.toUtf8());
+            out.clear();
+            err.clear();
+            QCOMPARE(run({"count"}, out, err), 1);
+            QVERIFY2(err.contains("cannot open"), qPrintable(err));
+            QVERIFY(out.isEmpty());
+        }
     }
 
     // The window tells the bar widget when the unread count changes, and

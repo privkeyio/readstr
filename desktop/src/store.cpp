@@ -684,7 +684,8 @@ bool Store::connect(const QString &path, bool readOnly) {
     m_db.close();
     m_db.setDatabaseName(path);
     // Read-only also keeps SQLite from creating the file, and NOFOLLOW from
-    // opening a symlink put in its place since openReadOnly() checked it.
+    // opening a symlink put in its place, or in its directories', since
+    // openReadOnly() checked them.
     m_db.setConnectOptions(readOnly ? QStringLiteral("QSQLITE_OPEN_READONLY;QSQLITE_OPEN_NOFOLLOW") : QString());
     if (!m_db.open())
         return fail(QStringLiteral("cannot open %1: %2").arg(path, m_db.lastError().text()));
@@ -735,7 +736,21 @@ Store::ReadOnly Store::openReadOnly(const QString &path) {
         ::close(directoryFd);
         return failed(QStringLiteral("%1 is not a directory owned by this user").arg(directory));
     }
-    const int fd = ::openat(directoryFd, QFile::encodeName(QFileInfo(path).fileName()).constData(),
+    // SQLite's NOFOLLOW refuses a symlink anywhere in the path, not only at
+    // the file, so SQLite is given the directory's real path: a library
+    // under a symlinked home still opens, as it does in the window. The real
+    // path must name the directory just checked, or the read could go to
+    // one that was not; renaming a real directory in between remains the
+    // same gap open() describes, and needs a directory others can write.
+    const QString realDirectory = QFileInfo(directory).canonicalFilePath();
+    struct stat realInfo;
+    if (realDirectory.isEmpty() || ::stat(QFile::encodeName(realDirectory).constData(), &realInfo) != 0
+        || realInfo.st_dev != info.st_dev || realInfo.st_ino != info.st_ino) {
+        ::close(directoryFd);
+        return failed(QStringLiteral("%1 changed while it was being opened").arg(directory));
+    }
+    const QString fileName = QFileInfo(path).fileName();
+    const int fd = ::openat(directoryFd, QFile::encodeName(fileName).constData(),
                             O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     const int openErrno = errno;
     ::close(directoryFd);
@@ -749,7 +764,7 @@ Store::ReadOnly Store::openReadOnly(const QString &path) {
     // A read-only connection still reads a WAL library while the window
     // writes it: SQLite opens the -shm, and makes the -wal and -shm when the
     // window has none, as the same user may in the library's directory.
-    if (!connect(path, true))
+    if (!connect(QDir(realDirectory).filePath(fileName), true))
         return ReadOnly::Failed;
     // A library of another schema is left for the window to migrate: a
     // query of this readstr's could fail on it, or read columns that mean

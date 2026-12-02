@@ -72,7 +72,10 @@ int main(int argc, char *argv[]) {
     // made here asks it to read it now. `omarchy-shell -q` stays quiet and
     // succeeds when no shell or widget is listening, nothing waits for it,
     // and the timer turns a burst of reading into one call. The path found
-    // here is the one run, so the call does not search PATH again.
+    // here is the one run, so the call does not search PATH again. The
+    // backend loaded the library, and may have migrated it, before this
+    // connection existed, so the bar is asked once now as well: a widget
+    // that refused the older schema would otherwise wait for its next poll.
     QTimer barRecount;
     const QString omarchyShell = QStandardPaths::findExecutable(QStringLiteral("omarchy-shell"));
     if (!omarchyShell.isEmpty()) {
@@ -82,6 +85,7 @@ int main(int argc, char *argv[]) {
             QProcess::startDetached(omarchyShell, {"-q", "readstr", "recount"});
         });
         QObject::connect(&backend, &Backend::unreadChanged, &barRecount, qOverload<>(&QTimer::start));
+        barRecount.start();
     }
 
     // Feeds are fetched in C++; QML reaches no network at all, so nothing in
