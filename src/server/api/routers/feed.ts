@@ -18,7 +18,8 @@ import {
   readSyncKey,
   ReadSyncGuidCollector,
 } from '@/server/read-sync'
-import { FeedType, type Prisma } from '@prisma/client'
+import { randomUUID } from 'node:crypto'
+import { FeedType, Prisma } from '@prisma/client'
 import { nip19 } from 'nostr-tools'
 import {
   fetchSubscriptionListFromServer,
@@ -173,6 +174,153 @@ const assertCategoryOwnership = async (db: any, userPubkey: string, categoryId: 
   }
 }
 
+// How long a claim on the user's subscription list lasts unless renewed. The
+// pull holding it renews it before each write of the apply and before each
+// feed lookup, once SUBSCRIPTION_LIST_RENEW_MS has passed since it last did,
+// so the lease need only outlast the longest single step between two
+// renewals, not the whole apply: that is the lookup of one new feed, which may
+// try a dozen URLs at ten seconds each. Four minutes covers that and the
+// renewal interval with room to spare, and still frees the list soon after the
+// process holding it dies.
+// Each server sets and checks the expiry by its own clock, so the margin also
+// covers instances whose clocks differ by a little.
+export const SUBSCRIPTION_LIST_LEASE_MS = 4 * 60 * 1000
+const SUBSCRIPTION_LIST_RENEW_MS = 30 * 1000
+
+type SubscriptionListClaim = {
+  token: string
+  createdAt: number
+  // The updatedAt the claim's writes keep, as getFeeds reads it as the last sync
+  syncedAt: Date
+  // When the lease was last set, by this server's clock
+  renewedAt: number
+}
+
+// Thrown when renewing finds that another pull took the claim over after its
+// lease ran out, so the apply stops before it writes anything more.
+class SubscriptionListClaimLost extends Error {
+  constructor() {
+    super('Another pull took over the subscription list claim')
+  }
+}
+
+// Matches a preference row whose watermark is older than a list created at
+// createdAt, so a list is applied, and the watermark moved, only forward.
+const watermarkBefore = (createdAt: number) => ({
+  OR: [{ lastSubscriptionSyncCreatedAt: null }, { lastSubscriptionSyncCreatedAt: { lt: BigInt(createdAt) } }],
+})
+
+// Writes to the user's preference row where `where` holds, without moving the
+// last sync time: Prisma stamps updatedAt on any write that leaves it out, so
+// the write gives back the value the claim last saw. When another write moved
+// it since, as a pull that synced meanwhile does, giving the old value back
+// would reopen that pull's throttle, so the write stamps the time now instead,
+// which is no earlier. Returns the number of rows written.
+const updateKeepingSyncTime = async (
+  db: any,
+  claim: SubscriptionListClaim,
+  where: Record<string, unknown>,
+  data: Record<string, unknown>,
+): Promise<number> => {
+  const kept = await db.userPreference.updateMany({
+    where: { ...where, updatedAt: claim.syncedAt },
+    data: { ...data, updatedAt: claim.syncedAt },
+  })
+  if (kept.count > 0) return kept.count
+  const now = new Date()
+  const { count } = await db.userPreference.updateMany({ where, data: { ...data, updatedAt: now } })
+  if (count > 0) claim.syncedAt = now
+  return count
+}
+
+// Claims the user's subscription list for applying the one created at
+// createdAt, or returns null when another pull holds it or a list as new was
+// already applied. Checking the watermark in the same conditional write means a
+// list older than one applied since this pull read it is never applied.
+const claimSubscriptionList = async (
+  db: any,
+  userPubkey: string,
+  prefs: { updatedAt: Date } | null,
+  createdAt: number,
+): Promise<SubscriptionListClaim | null> => {
+  const now = new Date()
+  // getFeeds takes updatedAt as the last sync, so the claim keeps it: a pull
+  // that throws before it ends must not hold off the next one.
+  const claim: SubscriptionListClaim = {
+    token: randomUUID(),
+    createdAt,
+    syncedAt: prefs?.updatedAt ?? new Date(0),
+    renewedAt: now.getTime(),
+  }
+  const data = {
+    subscriptionListClaimToken: claim.token,
+    subscriptionListClaimUntil: new Date(now.getTime() + SUBSCRIPTION_LIST_LEASE_MS),
+  }
+  try {
+    if (!prefs) {
+      try {
+        await db.userPreference.create({ data: { userPubkey, ...data, updatedAt: claim.syncedAt } })
+        return claim
+      } catch (e) {
+        // Another request created the row first, so it is claimed as any other
+        if (!(e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002')) throw e
+      }
+    }
+    const count = await updateKeepingSyncTime(
+      db,
+      claim,
+      {
+        userPubkey,
+        AND: [
+          { OR: [{ subscriptionListClaimUntil: null }, { subscriptionListClaimUntil: { lt: now } }] },
+          watermarkBefore(createdAt),
+        ],
+      },
+      data,
+    )
+    return count === 1 ? claim : null
+  } catch (e) {
+    // A write that failed in flight may still have committed the claim, which
+    // would hold off every pull until its lease ran out. Releasing it by its
+    // token frees it at once if so, and changes nothing if it never committed.
+    await releaseSubscriptionList(db, userPubkey, claim)
+    throw e
+  }
+}
+
+// Extends the claim's lease once SUBSCRIPTION_LIST_RENEW_MS has passed since it
+// was last set, so each write of the apply starts with most of a lease left.
+// Throws SubscriptionListClaimLost when another pull holds the claim now: it
+// may have applied a newer list since, which this one must not write over.
+const keepSubscriptionList = async (db: any, userPubkey: string, claim: SubscriptionListClaim) => {
+  const now = Date.now()
+  if (now - claim.renewedAt < SUBSCRIPTION_LIST_RENEW_MS) return
+  const count = await updateKeepingSyncTime(
+    db,
+    claim,
+    { userPubkey, subscriptionListClaimToken: claim.token },
+    { subscriptionListClaimUntil: new Date(now + SUBSCRIPTION_LIST_LEASE_MS) },
+  )
+  if (count === 0) throw new SubscriptionListClaimLost()
+  claim.renewedAt = now
+}
+
+// Clears the claim only while this pull still holds it, so a pull whose lease
+// ran out cannot free the list while another pull applies one.
+const releaseSubscriptionList = async (db: any, userPubkey: string, claim: SubscriptionListClaim) => {
+  try {
+    await updateKeepingSyncTime(
+      db,
+      claim,
+      { userPubkey, subscriptionListClaimToken: claim.token },
+      { subscriptionListClaimToken: null, subscriptionListClaimUntil: null },
+    )
+  } catch (e) {
+    // The lease frees the list when it runs out.
+    console.error('❌ Auto-sync error releasing the subscription list:', e)
+  }
+}
+
 const refreshAllUserFeedsInternal = async (db: any, userPubkey: string, force = false) => {
   // 1. Get all active subscriptions for this user
   const subscriptions = await db.subscription.findMany({
@@ -318,6 +466,8 @@ export const feedRouter = createTRPCRouter({
     .query(async ({ ctx, input }) => {
       // 1. Check for automatic sync if enabled
       if (input?.autoSync !== false) {
+        // Set while this pull holds the claim on the user's subscription list
+        let listClaim: SubscriptionListClaim | null = null
         try {
           // Get user preferences for relays and last sync
           const prefs = await ctx.db.userPreference.findUnique({
@@ -350,6 +500,22 @@ export const feedRouter = createTRPCRouter({
 
             if (remoteResult.success && remoteResult.data) {
               const remoteList = remoteResult.data
+
+              // Two pulls of one account may overlap, and the one with the
+              // older list must not undo the other's. Only the pull holding the
+              // claim applies its list; another leaves the watermark as it is,
+              // so the list it skipped stays newer than the watermark. It still
+              // records this pull as the last sync below, so the next getFeeds
+              // takes that list up once the sync interval has passed, or at
+              // once when it forces a sync.
+              listClaim = remoteIsFresh
+                ? await claimSubscriptionList(ctx.db, ctx.nostrPubkey, prefs, remoteCreatedAt)
+                : null
+              const applyList = listClaim !== null
+              // Called before each write of the apply; throws once the claim is lost
+              const keepClaim = async () => {
+                if (listClaim) await keepSubscriptionList(ctx.db, ctx.nostrPubkey, listClaim)
+              }
 
               // A feed unsubscribed before the list was published is missing
               // locally, so the list revives it. One unsubscribed since counts
@@ -480,6 +646,7 @@ export const feedRouter = createTRPCRouter({
                 }
                 const style = newCategoryStyles.get(name)
                 let created: UserCategory | null
+                await keepClaim()
                 try {
                   created = await ctx.db.category.create({
                     data: {
@@ -518,7 +685,7 @@ export const feedRouter = createTRPCRouter({
               for (const npub of remoteList.nostr) queueFeed('NOSTR', npub, npubKey(npub))
 
               let applyFailed = false
-              if (remoteIsFresh && feedsToAdd.length > 0) {
+              if (applyList && feedsToAdd.length > 0) {
                 // Revivals batched by the tags and category they get
                 const revives = new Map<string, { tags: string[]; categoryId: string | null; feedIds: string[] }>()
                 const queueRevive = (feedId: string, tags: string[], categoryId: string | null) => {
@@ -539,6 +706,7 @@ export const feedRouter = createTRPCRouter({
                     try {
                       categoryId = await categoryIdFor(feed.category)
                     } catch (e) {
+                      if (e instanceof SubscriptionListClaimLost) throw e
                       applyFailed = true
                       console.error(`❌ Auto-sync error creating category ${feed.category?.name}:`, e)
                       continue
@@ -562,9 +730,15 @@ export const feedRouter = createTRPCRouter({
 
                     if (!feedRecord) {
                       if (feed.type === 'RSS') {
+                        // Renewed before the lookup as well as before the
+                        // write, since a feed that is not found writes
+                        // nothing, and a run of them would otherwise let the
+                        // lease lapse while this pull is still working.
+                        await keepClaim()
                         const discovery = await discoverFeed(feedUrl)
                         if (discovery.found) {
                           feedUrl = discovery.feedUrl!
+                          await keepClaim()
                           feedRecord = await ctx.db.feed.create({
                             data: {
                               type: 'RSS',
@@ -574,6 +748,7 @@ export const feedRouter = createTRPCRouter({
                           })
                         }
                       } else {
+                        await keepClaim()
                         feedRecord = await ctx.db.feed.create({
                           data: {
                             type: 'NOSTR',
@@ -589,6 +764,7 @@ export const feedRouter = createTRPCRouter({
                       // Only one unsubscribed before the list is revived; an
                       // active one, perhaps subscribed meanwhile, keeps its tags,
                       // category and read sync coverage.
+                      await keepClaim()
                       await ctx.db.subscription.updateMany({
                         where: { userPubkey: ctx.nostrPubkey, feedId: feedRecord.id, deletedAt: { lt: remoteListAt } },
                         data: { ...REACTIVATE_SUBSCRIPTION, tags: tagsForRow(feed.type, feed.tags), categoryId },
@@ -610,6 +786,7 @@ export const feedRouter = createTRPCRouter({
                       })
                     }
                   } catch (e) {
+                    if (e instanceof SubscriptionListClaimLost) throw e
                     applyFailed = true
                     console.error(`❌ Auto-sync error adding feed ${feed.url}:`, e)
                   }
@@ -620,6 +797,7 @@ export const feedRouter = createTRPCRouter({
                 // and a retry of the same list skips the batches already done.
                 for (const { tags, categoryId, feedIds } of revives.values()) {
                   for (let i = 0; i < feedIds.length; i += REVIVE_BATCH_SIZE) {
+                    await keepClaim()
                     try {
                       await ctx.db.subscription.updateMany({
                         where: {
@@ -661,7 +839,7 @@ export const feedRouter = createTRPCRouter({
               // from as deleted. So a video feed follows the entry only when the
               // list records the main feed as deleted or there is no main feed
               // here at all; otherwise it keeps its own tags and category.
-              if (remoteIsFresh) {
+              if (applyList) {
                 try {
                   const listedKeys = new Set([...remoteList.rss.map(rssKey), ...remoteList.nostr.map(npubKey)])
                   const categoriesMayBeCut =
@@ -695,6 +873,7 @@ export const feedRouter = createTRPCRouter({
                         try {
                           categoryId = await categoryIdFor(entry)
                         } catch (e) {
+                          if (e instanceof SubscriptionListClaimLost) throw e
                           applyFailed = true
                           console.error(`❌ Auto-sync error creating category ${entry.name}:`, e)
                           continue
@@ -733,6 +912,7 @@ export const feedRouter = createTRPCRouter({
                   // rename or restyle made while this ran keeps its feeds.
                   for (const { tags, feedIds } of tagChanges.values()) {
                     for (let i = 0; i < feedIds.length; i += REVIVE_BATCH_SIZE) {
+                      await keepClaim()
                       try {
                         await ctx.db.subscription.updateMany({
                           where: {
@@ -751,6 +931,7 @@ export const feedRouter = createTRPCRouter({
                   }
                   for (const { from, to, feedIds } of moves.values()) {
                     for (let i = 0; i < feedIds.length; i += REVIVE_BATCH_SIZE) {
+                      await keepClaim()
                       try {
                         await ctx.db.subscription.updateMany({
                           where: {
@@ -793,6 +974,7 @@ export const feedRouter = createTRPCRouter({
                   }
                   for (const { color, icon, ids } of restyles.values()) {
                     for (let i = 0; i < ids.length; i += REVIVE_BATCH_SIZE) {
+                      await keepClaim()
                       try {
                         await ctx.db.category.updateMany({
                           where: {
@@ -809,26 +991,46 @@ export const feedRouter = createTRPCRouter({
                     }
                   }
                 } catch (e) {
+                  if (e instanceof SubscriptionListClaimLost) throw e
                   applyFailed = true
                   console.error('❌ Auto-sync error applying feed tags and categories:', e)
                 }
               }
 
-              // Update updatedAt manually to track last sync even if no feeds were added.
-              // Advance the freshness watermark only for fresh events so older
-              // events are rejected later and cannot roll back state, and not
-              // when applying the list failed so the next sync retries it.
-              const advanceWatermark = remoteIsFresh && !applyFailed
+              if (listClaim) {
+                // Advance the freshness watermark only for an applied list so
+                // older events are rejected later and cannot roll back state,
+                // and not when applying it failed so the next sync retries it.
+                // It never goes back, and a pull whose claim another took over
+                // after its lease ran out leaves it alone: that pull may have
+                // written over part of this list, which must then apply again.
+                // Only the claim holder moves the watermark, so a write that
+                // finds no row means another pull took the claim over.
+                if (!applyFailed) {
+                  const written = await updateKeepingSyncTime(
+                    ctx.db,
+                    listClaim,
+                    {
+                      userPubkey: ctx.nostrPubkey,
+                      subscriptionListClaimToken: listClaim.token,
+                      ...watermarkBefore(listClaim.createdAt),
+                    },
+                    { lastSubscriptionSyncCreatedAt: BigInt(listClaim.createdAt) },
+                  )
+                  if (written === 0) throw new SubscriptionListClaimLost()
+                }
+                await releaseSubscriptionList(ctx.db, ctx.nostrPubkey, listClaim)
+                listClaim = null
+              }
+
+              // Update updatedAt manually to track last sync even if no feeds
+              // were added. It comes after the release, as the claim's writes
+              // keep the last sync time from before the pull, so a pull that
+              // throws before this point does not hold off the next one.
               await ctx.db.userPreference.upsert({
                 where: { userPubkey: ctx.nostrPubkey },
-                create: {
-                  userPubkey: ctx.nostrPubkey,
-                  ...(advanceWatermark ? { lastSubscriptionSyncCreatedAt: BigInt(remoteCreatedAt) } : {}),
-                },
-                update: {
-                  updatedAt: new Date(),
-                  ...(advanceWatermark ? { lastSubscriptionSyncCreatedAt: BigInt(remoteCreatedAt) } : {}),
-                },
+                create: { userPubkey: ctx.nostrPubkey },
+                update: { updatedAt: new Date() },
               })
 
               // Also trigger a refresh of feed contents if forced or on sync
@@ -839,7 +1041,33 @@ export const feedRouter = createTRPCRouter({
             }
           }
         } catch (e) {
-          console.error('❌ Auto-sync failed:', e)
+          if (e instanceof SubscriptionListClaimLost) {
+            // The pull that took the claim over owns the list and the
+            // watermark now, so this one leaves both alone, and records no
+            // last sync of its own, as it did not apply its list. The release
+            // is a defensive one: guarded by this pull's token, it clears
+            // nothing another pull holds, and runs before the refresh so a
+            // claim this pull somehow kept is not held through it.
+            // A forced sync still refreshes feed contents, since nothing
+            // guarantees the pull that took over gets as far as refreshing.
+            console.warn('⚠️ Auto-sync stopped applying an older subscription list:', e.message)
+            if (listClaim) {
+              const lost = listClaim
+              listClaim = null
+              await releaseSubscriptionList(ctx.db, ctx.nostrPubkey, lost)
+            }
+            if (input?.forceSync === true) {
+              try {
+                await refreshAllUserFeedsInternal(ctx.db, ctx.nostrPubkey)
+              } catch (refreshError) {
+                console.error('❌ Auto-sync error refreshing feeds:', refreshError)
+              }
+            }
+          } else {
+            console.error('❌ Auto-sync failed:', e)
+          }
+        } finally {
+          if (listClaim) await releaseSubscriptionList(ctx.db, ctx.nostrPubkey, listClaim)
         }
       }
 

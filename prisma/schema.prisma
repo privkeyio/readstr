@@ -117,6 +117,12 @@ model UserPreference {
     organizationMode String  @default("tags") // "tags" or "categories"
     nostrRelays     String[] @default([])
     lastSubscriptionSyncCreatedAt BigInt? // created_at (unix seconds) of last applied subscription sync event
+    // The claim of the pull applying a subscription list for this user, so two
+    // pulls never apply lists at once; null when none holds it. A claim past
+    // subscriptionListClaimUntil belongs to a pull that died or ran long, and
+    // another may take it.
+    subscriptionListClaimToken String?
+    subscriptionListClaimUntil DateTime?
     createdAt       DateTime @default(now())
     updatedAt       DateTime @updatedAt
     
