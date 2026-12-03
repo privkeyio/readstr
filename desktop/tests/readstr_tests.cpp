@@ -978,12 +978,12 @@ private slots:
         {
             Store store;
             QVERIFY2(store.open(path), qPrintable(store.lastError()));
-            QCOMPARE(store.schemaVersion(), 14);
+            QCOMPARE(store.schemaVersion(), 15);
             QVERIFY(store.addFeed("https://a.example.com/feed", "A"));
         }
         Store again;
         QVERIFY2(again.open(path), qPrintable(again.lastError()));
-        QCOMPARE(again.schemaVersion(), 14);
+        QCOMPARE(again.schemaVersion(), 15);
         QCOMPARE(again.feeds().size(), 1);
 
         QSqlDatabase raw = QSqlDatabase::addDatabase("QSQLITE", "raw");
@@ -1086,7 +1086,7 @@ private slots:
         }
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 14);
+        QCOMPARE(store.schemaVersion(), 15);
         QCOMPARE(searchTitles(store, "engine"), QStringList{"Kept title"});
         QCOMPARE(searchTitles(store, "lovelace"), QStringList{"Kept title"});
         QCOMPARE(searchTitles(store, "summary"), QStringList{"Kept title"});
@@ -1132,13 +1132,307 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 14);
+        QCOMPARE(store.schemaVersion(), 15);
         QCOMPARE(searchTitles(store, "cooperate"), QStringList{title});
         QCOMPARE(searchTitles(store, "café"), QStringList{title});
         QVERIFY(searchTitles(store, "operate").isEmpty());
         QVERIFY(searchTitles(store, "eacute").isEmpty());
         QCOMPARE(indexed(path, "visit"), 1);
         QCOMPARE(rawExec(path, "INSERT INTO items_fts(items_fts, rank) VALUES('integrity-check', 0)"), QString());
+    }
+
+    // Titles, summaries, and authors stored before every Latin-1 entity was
+    // decoded have the names then unknown decoded as the library migrates,
+    // and only those: a literal "&amp;" or "&copy;" came from a doubly
+    // escaped one and stays, as does a Nostr article's text, never decoded.
+    // The article is found by the decoded word, from a library before
+    // migration 14's re-index too, and the feed's own title reads right.
+    void storedTextMigrationDecodesLatin1Entities()
+    {
+        QFETCH(int, from);
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        {
+            Store store;
+            QVERIFY2(store.open(path), qPrintable(store.lastError()));
+            const qint64 feed = store.addFeed("https://a.example.com/feed", "Caf&eacute; &amp; co");
+            const qint64 nostr = store.addFeed("npub1example", "Pi&ntilde;a");
+            QList<ParsedItem> items;
+            for (const auto &[guid, title, summary, author] :
+                 {std::tuple{"old", "Caf&eacute; notes", "&Uuml;ber &amp;copy; and &#233;", "Se&ntilde;or"},
+                  std::tuple{"amp", "Fish &amp; chips", "", ""}, std::tuple{"copy", "Rights &copy; kept", "", ""}}) {
+                ParsedItem item;
+                item.guid = guid;
+                item.title = title;
+                item.summary = summary;
+                item.author = author;
+                items << item;
+            }
+            QCOMPARE(store.saveItems(feed, items), 3);
+            ParsedItem note;
+            note.guid = "note";
+            note.title = "Caf&eacute; on Nostr";
+            QCOMPARE(store.saveItems(nostr, {note}), 1);
+        }
+        QCOMPARE(rawExec(path, QString("PRAGMA user_version = %1").arg(from)), QString());
+
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        QCOMPARE(store.schemaVersion(), 15);
+        const auto row = [&path](const char *guid, const QString &column) {
+            QString value;
+            {
+                QSqlDatabase raw = QSqlDatabase::addDatabase("QSQLITE", "row");
+                raw.setDatabaseName(path);
+                if (raw.open()) {
+                    QSqlQuery query(raw);
+                    query.prepare(QString("SELECT %1 FROM items WHERE guid = ?").arg(column));
+                    query.addBindValue(QString(guid));
+                    if (query.exec() && query.next())
+                        value = query.value(0).toString();
+                }
+                raw.close();
+            }
+            QSqlDatabase::removeDatabase("row");
+            return value;
+        };
+        QCOMPARE(row("old", "title"), QString("Café notes"));
+        QCOMPARE(row("old", "summary"), QString("Über &amp;copy; and &#233;"));
+        QCOMPARE(row("old", "author"), QString("Señor"));
+        QCOMPARE(row("amp", "title"), QString("Fish &amp; chips"));
+        QCOMPARE(row("copy", "title"), QString("Rights &copy; kept"));
+        QCOMPARE(row("note", "title"), QString("Caf&eacute; on Nostr"));
+        QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM feeds WHERE title = 'Café &amp; co'"), 1);
+        QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM feeds WHERE title = 'Pi&ntilde;a'"), 1);
+        QCOMPARE(searchTitles(store, "café"), QStringList{"Café notes"});
+        QCOMPARE(searchTitles(store, "über"), QStringList{"Café notes"});
+        QCOMPARE(searchTitles(store, "señor"), QStringList{"Café notes"});
+        QVERIFY(searchTitles(store, "eacute").contains("Caf&eacute; on Nostr"));
+        QVERIFY(!searchTitles(store, "eacute").contains("Café notes"));
+        QCOMPARE(rawExec(path, "INSERT INTO items_fts(items_fts, rank) VALUES('integrity-check', 0)"), QString());
+    }
+
+    void storedTextMigrationDecodesLatin1Entities_data()
+    {
+        QTest::addColumn<int>("from");
+        QTest::newRow("13") << 13;
+        QTest::newRow("14") << 14;
+    }
+
+    // An item with no guid, id, or link is keyed by its title and content.
+    // Once the migration decodes its title, it is keyed by the decoded one,
+    // as the feed read again now keys it, so the next fetch updates its row
+    // rather than adding the article again, and its read state stays. A row
+    // whose new key another row of the feed already has keeps its own.
+    void storedTextMigrationRekeysTitleKeyedItems()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        const QByteArray xml = "<rss><channel>"
+                               "<item><title>Cr&amp;egrave;me</title><description>&lt;p&gt;dessert&lt;/p&gt;"
+                               "</description></item>"
+                               "<item><title>Na&amp;iuml;ve</title><description>x</description></item>"
+                               "</channel></rss>";
+        const auto parsed = FeedParser::parse(xml, QUrl("https://a.example.com/feed"));
+        QVERIFY(parsed && parsed->items.size() == 2);
+        const ParsedItem &creme = parsed->items.at(0);
+        const ParsedItem &naive = parsed->items.at(1);
+        QCOMPARE(creme.title, QString("Crème"));
+        QCOMPARE(creme.guid, FeedParser::fallbackGuid("Crème", "<p>dessert</p>"));
+        const QString oldCreme = FeedParser::fallbackGuid("Cr&egrave;me", "<p>dessert</p>");
+        const QString oldNaive = FeedParser::fallbackGuid("Na&iuml;ve", "x");
+        qint64 feed = 0;
+        {
+            Store store;
+            QVERIFY2(store.open(path), qPrintable(store.lastError()));
+            feed = store.addFeed("https://a.example.com/feed", "A");
+            // As a readstr before every Latin-1 name was decoded stored
+            // them, keyed by the title it read; "Naïve" was then fetched
+            // again since, and added beside its old row.
+            ParsedItem oldItem = creme;
+            oldItem.title = "Cr&egrave;me";
+            oldItem.guid = oldCreme;
+            ParsedItem oldTwin = naive;
+            oldTwin.title = "Na&iuml;ve";
+            oldTwin.guid = oldNaive;
+            QCOMPARE(store.saveItems(feed, {oldItem, oldTwin, naive}), 3);
+            QVERIFY(store.setRead(articleIdOf(store, oldCreme.toUtf8().constData()), true));
+        }
+        QCOMPARE(rawExec(path, "PRAGMA user_version = 14"), QString());
+
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        QCOMPARE(store.schemaVersion(), 15);
+        QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM items WHERE guid = '%1' AND title = 'Crème'"
+                                        " AND is_read = 1").arg(creme.guid)),
+                 1);
+        QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM items WHERE guid = '%1'").arg(oldCreme)), 0);
+        QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM items WHERE guid = '%1' AND title = 'Naïve'")
+                                    .arg(oldNaive)),
+                 1);
+        QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM items WHERE guid = '%1'").arg(naive.guid)), 1);
+
+        QCOMPARE(store.saveItems(feed, parsed->items), 0);
+        QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM items"), 3);
+        QCOMPARE(rawCount(path, QString("SELECT is_read FROM items WHERE guid = '%1'").arg(creme.guid)), 1);
+    }
+
+    // Two articles of a feed whose decoded titles and content are the same
+    // would take the same key: the first the migration reaches takes it and
+    // the other keeps its own, so the feed still has one row per guid.
+    void storedTextMigrationRekeysOneOfTwoEqualItems()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        const QString first = FeedParser::fallbackGuid("&eacute;&eacute;", "x");
+        const QString second = FeedParser::fallbackGuid("é&eacute;", "x");
+        const QString decoded = FeedParser::fallbackGuid("éé", "x");
+        {
+            Store store;
+            QVERIFY2(store.open(path), qPrintable(store.lastError()));
+            const qint64 feed = store.addFeed("https://a.example.com/feed", "A");
+            QList<ParsedItem> items;
+            for (const auto &[guid, title] : {std::pair{first, QString("&eacute;&eacute;")},
+                                              std::pair{second, QString("é&eacute;")}}) {
+                ParsedItem item;
+                item.guid = guid;
+                item.title = title;
+                item.content = "x";
+                items << item;
+            }
+            QCOMPARE(store.saveItems(feed, items), 2);
+        }
+        QCOMPARE(rawExec(path, "PRAGMA user_version = 14"), QString());
+
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        QCOMPARE(store.schemaVersion(), 15);
+        QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM items WHERE title = 'éé'"), 2);
+        QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM items WHERE guid = '%1'").arg(decoded)), 1);
+        QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM items WHERE guid IN ('%1', '%2')").arg(first, second)),
+                 1);
+    }
+
+    // A feed's title that is its URL is a placeholder, kept as the URL
+    // reads even with an entity's name in it; its description is decoded.
+    void storedTextMigrationKeepsAFeedTitledByItsUrl()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        const QString url = "https://a.example.com/feed?q=caf&eacute;";
+        {
+            Store store;
+            QVERIFY2(store.open(path), qPrintable(store.lastError()));
+            QVERIFY(store.addFeed("https://a.example.com/feed", "A"));
+        }
+        QCOMPARE(rawExec(path, QString("UPDATE feeds SET url = '%1', title = '%1', description = 'Caf&eacute;'")
+                                   .arg(url)),
+                 QString());
+        QCOMPARE(rawExec(path, "PRAGMA user_version = 14"), QString());
+
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        QCOMPARE(store.schemaVersion(), 15);
+        QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM feeds WHERE title = '%1' AND url = '%1'"
+                                        " AND description = 'Café'")
+                                    .arg(url)),
+                 1);
+    }
+
+    // The filter flags of an article whose text the migration decodes are
+    // worked out again in the migration, as a pass over the library would,
+    // so a library migrated by a headless command such as `readstr refresh`
+    // lists and counts what the window would, with no window started: a
+    // rule hiding "café" hides the article stored as "Caf&eacute;". A
+    // mark-read rule sets the flag only, as a pass does.
+    void storedTextMigrationAppliesFilterRulesAgain()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        {
+            Store store;
+            QVERIFY2(store.open(path), qPrintable(store.lastError()));
+            const qint64 feed = store.addFeed("https://a.example.com/feed", "A");
+            QVERIFY(store.setFilterRules(
+                {filterRule("café", KeywordFilter::Target::Title),
+                 filterRule("señor", KeywordFilter::Target::Author, KeywordFilter::Type::Contains,
+                            KeywordFilter::Action::MarkRead)}));
+            QList<ParsedItem> items;
+            for (const auto &[guid, title, author] :
+                 {std::tuple{"old", "Caf&eacute; notes", ""}, std::tuple{"other", "Tea notes", "Se&ntilde;or"}}) {
+                ParsedItem item;
+                item.guid = guid;
+                item.title = title;
+                item.author = author;
+                items << item;
+            }
+            QCOMPARE(store.saveItems(feed, items), 2);
+            QCOMPARE(store.articles({}).size(), 2);
+        }
+        QCOMPARE(rawExec(path, "PRAGMA user_version = 14"), QString());
+
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        QCOMPARE(store.schemaVersion(), 15);
+        QCOMPARE(store.articles({}).size(), 1);
+        QCOMPARE(store.articles({}).first().title, QString("Tea notes"));
+        const auto counts = store.counts();
+        QVERIFY(counts);
+        QCOMPARE(counts->unread, 1);
+        QCOMPARE(rawCount(path, "SELECT filter_flags FROM items WHERE guid = 'old'"), 1);
+        QCOMPARE(rawCount(path, "SELECT filter_flags FROM items WHERE guid = 'other'"), 4);
+        QCOMPARE(rawCount(path, "SELECT is_read FROM items WHERE guid = 'other'"), 0);
+        // What a pass over the library writes is what the migration did.
+        QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM filter_state WHERE applied IS NULL"), 0);
+        bool ran = true;
+        QVERIFY(store.applyFilterRules({}, &ran));
+        QVERIFY(!ran);
+        QCOMPARE(rawExec(path, "UPDATE filter_state SET applied = NULL"), QString());
+        QVERIFY(store.applyFilterRules({}, &ran));
+        QVERIFY(ran);
+        QCOMPARE(rawCount(path, "SELECT filter_flags FROM items WHERE guid = 'old'"), 1);
+        QCOMPARE(rawCount(path, "SELECT filter_flags FROM items WHERE guid = 'other'"), 4);
+    }
+
+    // A row the migration keys by its decoded title keeps the reads synced
+    // under either key: one the last pulled list has under its old key is
+    // remembered under the new one too, without marking the row read here,
+    // and one the list has under the new key already marks the row read.
+    void storedTextMigrationKeepsSyncedReadsOfRekeyedItems()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        const QString oldOne = FeedParser::fallbackGuid("Caf&eacute; one", "a");
+        const QString newOne = FeedParser::fallbackGuid("Café one", "a");
+        const QString oldTwo = FeedParser::fallbackGuid("Caf&eacute; two", "b");
+        const QString newTwo = FeedParser::fallbackGuid("Café two", "b");
+        {
+            Store store;
+            QVERIFY2(store.open(path), qPrintable(store.lastError()));
+            const qint64 feed = store.addFeed("https://a.example.com/feed", "A");
+            QList<ParsedItem> items;
+            for (const auto &[guid, title, content] : {std::tuple{oldOne, QString("Caf&eacute; one"), QString("a")},
+                                                       std::tuple{oldTwo, QString("Caf&eacute; two"), QString("b")}}) {
+                ParsedItem item;
+                item.guid = guid;
+                item.title = title;
+                item.content = content;
+                items << item;
+            }
+            QCOMPARE(store.saveItems(feed, items), 2);
+        }
+        // Remembered after the articles came, as a list pulled from devices
+        // that key them differently, with neither marked read here.
+        QCOMPARE(rawExec(path, QString("INSERT INTO sync_read (guid) VALUES ('%1'), ('%2')").arg(oldOne, newTwo)),
+                 QString());
+        QCOMPARE(rawExec(path, "PRAGMA user_version = 14"), QString());
+
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        QCOMPARE(store.schemaVersion(), 15);
+        QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM sync_read WHERE guid = '%1'").arg(newOne)), 1);
+        QCOMPARE(rawCount(path, QString("SELECT is_read FROM items WHERE guid = '%1'").arg(newOne)), 0);
+        QCOMPARE(rawCount(path, QString("SELECT is_read FROM items WHERE guid = '%1'").arg(newTwo)), 1);
     }
 
     // saveItems() indexes what is new or changed, a newer version of a
@@ -2233,7 +2527,7 @@ private slots:
             for (int i = 0; i < 8; ++i)
                 threads << QThread::create([&failures, path] {
                     Store store;
-                    if (!store.open(path) || store.schemaVersion() != 14) {
+                    if (!store.open(path) || store.schemaVersion() != 15) {
                         qWarning("%s", qPrintable(store.lastError()));
                         ++failures;
                     }
@@ -2288,7 +2582,7 @@ private slots:
 
         Store writer;
         QVERIFY2(writer.open(path), qPrintable(writer.lastError()));
-        QCOMPARE(writer.schemaVersion(), 14);
+        QCOMPARE(writer.schemaVersion(), 15);
         QCOMPARE(writer.articles({0, false, false, 0}).size(), workers * perRound);
 
         // A reader in the middle of a transaction neither blocks a writer
@@ -7273,7 +7567,7 @@ private slots:
             QCOMPARE(rawExec(path, statement), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 14);
+        QCOMPARE(store.schemaVersion(), 15);
         QVERIFY(store.filterRules() && store.filterRules()->isEmpty());
         // No rules hide anything, so there is no pass to make.
         bool ran = true;
@@ -7294,7 +7588,7 @@ private slots:
             QCOMPARE(rawExec(path, statement), QString());
         Store again;
         QVERIFY2(again.open(path), qPrintable(again.lastError()));
-        QCOMPARE(again.schemaVersion(), 14);
+        QCOMPARE(again.schemaVersion(), 15);
         QCOMPARE(rawCount(path, "SELECT saves FROM filter_state WHERE applied IS NOT NULL"), 0);
         QVERIFY(again.applyFilterRules({}, &ran));
         QVERIFY(!ran);
@@ -12318,7 +12612,7 @@ private slots:
             QCOMPARE(rawExec(path, statement), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 14);
+        QCOMPARE(store.schemaVersion(), 15);
         QList<Feed> feeds = store.feeds();
         QCOMPARE(feeds.size(), 1);
         const qint64 id = feeds.first().id;
@@ -17064,7 +17358,7 @@ private slots:
         }
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 14);
+        QCOMPARE(store.schemaVersion(), 15);
         QCOMPARE(store.articles({}).first().title, QString("Old"));
         QVERIFY(store.articles({}).first().starred);
         const SyncAccount none = store.syncAccount();
@@ -18486,7 +18780,7 @@ private slots:
         }
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 14);
+        QCOMPARE(store.schemaVersion(), 15);
         QList<Article> articles = store.articles({});
         QCOMPARE(articles.size(), 1);
         QCOMPARE(articles.first().title, QString("Old"));
@@ -18549,7 +18843,7 @@ private slots:
         }
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 14);
+        QCOMPARE(store.schemaVersion(), 15);
         const QList<Feed> feeds = store.feeds();
         QCOMPARE(feeds.size(), 2);
         for (const Feed &feed : feeds) {
@@ -18859,7 +19153,7 @@ private slots:
         {
             Store store;
             QVERIFY2(store.open(path), qPrintable(store.lastError()));
-            QCOMPARE(store.schemaVersion(), 14);
+            QCOMPARE(store.schemaVersion(), 15);
             const QList<Feed> feeds = store.feeds();
             QCOMPARE(feeds.size(), 1);
             QCOMPARE(feeds.first().title, QString("Ada"));
@@ -24378,7 +24672,7 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         {
             Store store;
             QVERIFY2(store.open(path), qPrintable(store.lastError()));
-            QCOMPARE(store.schemaVersion(), 14);
+            QCOMPARE(store.schemaVersion(), 15);
             QVERIFY(store.setSyncAccount(syncNpub(), syncPubkey(), {}));
             QCOMPARE(store.feed(a)->tags, QStringList{"pulled"});
             QCOMPARE(store.syncAccount().publishPending & subscriptionsEditedBit, 0);
@@ -24437,7 +24731,7 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
             QCOMPARE(rawExec(path, statement), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 14);
+        QCOMPARE(store.schemaVersion(), 15);
         const auto generation = [](const QString &db) {
             return rawCount(db, "SELECT generation FROM subscriptions_owner WHERE id = 1");
         };

@@ -57,9 +57,7 @@ void finishItem(ParsedItem &item) {
     if (item.guid.isEmpty())
         item.guid = item.url;
     if (item.guid.isEmpty())
-        item.guid = QString::fromLatin1(
-            QCryptographicHash::hash((item.title + '\n' + item.content).toUtf8(), QCryptographicHash::Sha256)
-                .toHex());
+        item.guid = FeedParser::fallbackGuid(item.title, item.content);
     if (item.title.isEmpty())
         item.title = QStringLiteral("Untitled");
 }
@@ -542,6 +540,30 @@ QString decodeEntity(const QString &name) {
     }();
     return named.value(name, QString());
 }
+
+// Decodes each character reference whose name (or "#" and number) `decodes`
+// accepts, leaving the others as written.
+template <typename Predicate>
+QString decodeEntitiesWhere(const QString &text, Predicate decodes) {
+    // A name may hold digits after its first letter, as &sup2; and &frac14; do.
+    static const QRegularExpression entity(QStringLiteral("&(#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6}|[A-Za-z][A-Za-z0-9]{1,7});"));
+    if (!text.contains('&'))
+        return text;
+    QString decoded;
+    decoded.reserve(text.size());
+    qsizetype last = 0;
+    auto matches = entity.globalMatch(text);
+    while (matches.hasNext()) {
+        const auto match = matches.next();
+        const QString name = match.captured(1);
+        const QString replacement = decodes(name) ? decodeEntity(name) : QString();
+        decoded += QStringView(text).mid(last, match.capturedStart() - last);
+        decoded += replacement.isNull() ? match.captured() : replacement;
+        last = match.capturedEnd();
+    }
+    decoded += QStringView(text).mid(last);
+    return decoded;
+}
 }
 
 namespace FeedParser {
@@ -615,24 +637,22 @@ QString plainText(const QString &html, InlineTags inlineTags) {
     return cleanText(decodeEntities(text));
 }
 
-QString decodeEntities(const QString &text) {
-    // A name may hold digits after its first letter, as &sup2; and &frac14; do.
-    static const QRegularExpression entity(QStringLiteral("&(#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6}|[A-Za-z][A-Za-z0-9]{1,7});"));
-    if (!text.contains('&'))
-        return text;
-    QString decoded;
-    decoded.reserve(text.size());
-    qsizetype last = 0;
-    auto matches = entity.globalMatch(text);
-    while (matches.hasNext()) {
-        const auto match = matches.next();
-        const QString replacement = decodeEntity(match.captured(1));
-        decoded += QStringView(text).mid(last, match.capturedStart() - last);
-        decoded += replacement.isNull() ? match.captured() : replacement;
-        last = match.capturedEnd();
-    }
-    decoded += QStringView(text).mid(last);
-    return decoded;
+QString decodeEntities(const QString &text) { return decodeEntitiesWhere(text, [](const QString &) { return true; }); }
+
+QString decodeAddedLatin1Entities(const QString &text) {
+    // The names decodeEntity() knew before it learned all of HTML 4's
+    // Latin-1 ones. Every name it knows besides these is one of those it
+    // learned then, so the table itself stays in one place.
+    static const QSet<QString> earlier{"amp",   "lt",    "gt",    "quot",   "apos", "nbsp", "ndash", "mdash",
+                                       "hellip", "lsquo", "rsquo", "ldquo", "rdquo", "copy", "reg",  "trade",
+                                       "laquo", "raquo", "middot", "bull",   "euro", "pound", "deg",  "times"};
+    return decodeEntitiesWhere(text,
+                               [](const QString &name) { return !name.startsWith('#') && !earlier.contains(name); });
+}
+
+QString fallbackGuid(const QString &title, const QString &content) {
+    return QString::fromLatin1(
+        QCryptographicHash::hash((title + '\n' + content).toUtf8(), QCryptographicHash::Sha256).toHex());
 }
 
 bool declaresEntities(const QXmlStreamReader &xml) {

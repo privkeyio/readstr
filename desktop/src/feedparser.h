@@ -65,6 +65,14 @@ QString plainText(const QString &html, InlineTags inlineTags = InlineTags::Separ
 // entities (&eacute;, &Uuml;), and a few common others (&mdash;, &hellip;);
 // anything else is left as written.
 QString decodeEntities(const QString &text);
+// Decodes only the named entities decodeEntities() learned along with the
+// rest of HTML 4's Latin-1 names (&eacute;, &Uuml;, &shy;, and the like),
+// leaving every other reference as written. Text stored before then holds
+// these as the feed wrote them, and Store::migrate() decodes them there.
+QString decodeAddedLatin1Entities(const QString &text);
+// The key of an item with no guid, id, or link: a SHA-256 of its title and
+// content, so the same item read again finds its row.
+QString fallbackGuid(const QString &title, const QString &content);
 // Shortens plain text to at most maxSummaryLength characters, at a word
 // when one ends past the halfway point, with an ellipsis. It takes text that
 // is already plain, so a literal '<' in a text field survives.
