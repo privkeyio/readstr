@@ -317,6 +317,11 @@ const QList<QStringList> migrations = {
         // what the undo kept is no longer what the library holds.
         "ALTER TABLE subscriptions_owner ADD COLUMN generation INTEGER NOT NULL DEFAULT 0",
     },
+    {
+        // No change to the schema: migrate() indexes every article again
+        // (reindexesSearch()), so one indexed before soft hyphens and
+        // Latin-1 entities were read as the reader shows them is found.
+    },
 };
 
 // Whether any feed or category is marked as changed here and not published
@@ -332,6 +337,33 @@ static_assert(KeywordFilter::Outcome::Hidden == 1, "NOT_HIDDEN tests the Hidden 
 // The migration that creates items_fts, after which migrate() indexes the
 // items already there.
 constexpr int searchIndexVersion = 7;
+
+// The migration after which migrate() indexes every article again, as an
+// article indexed earlier holds words the reader does not show: soft hyphens
+// parted a word ("co" "operate" for co&shy;operate), and HTML 4's Latin-1
+// entities in its content stayed as their names ("caf" "eacute") rather than
+// the letter. Only the content is decoded again here; a title or summary
+// stored before then keeps the entity as written, as it was decoded once when
+// the feed was read.
+constexpr int searchSoftHyphenReindexVersion = 14;
+
+// Whether migrate() indexes every article after the migration to `version`.
+// The index is filled with INSERT OR REPLACE, so filling it again over what
+// it holds leaves one row per article.
+bool reindexesSearch(int version) {
+    return version == searchIndexVersion || version == searchSoftHyphenReindexVersion;
+}
+
+// Text as it is matched against what a reader types: without soft hyphens
+// (U+00AD, `&shy;`), which mark only where a word may break, so the reader
+// shows "co&shy;operate" as "cooperate". The index's tokenizer would part
+// the word there, and a saved view's words would not be found across one,
+// so both sides of each comparison, the text and the words looked for, lose
+// them. Displayed text keeps them, as Qt draws one only at a line break.
+QString withoutSoftHyphens(QString text) {
+    text.remove(QChar(0x00AD));
+    return text;
+}
 
 // Title, author, and body, as bm25() weighs a match in each.
 const char searchScore[] = "bm25(items_fts, 10.0, 5.0, 1.0)";
@@ -847,6 +879,10 @@ bool Store::migrate() {
                         .arg(migrations.size()));
     }
     StoreQuery query(m_db);
+    // A fill indexes with this readstr's code, so one already done here
+    // leaves a later re-index nothing to change: a library from before
+    // search is indexed once.
+    bool indexed = false;
     for (int version = current; version < migrations.size(); ++version) {
         for (const QString &statement : migrations.at(version)) {
             if (!query.exec(statement)) {
@@ -855,10 +891,13 @@ bool Store::migrate() {
                 return fail(QStringLiteral("migration %1 failed: %2").arg(version + 1).arg(message));
             }
         }
-        if (version + 1 == searchIndexVersion && !backfillSearchIndex()) {
-            const QString message = m_error;
-            rollback();
-            return fail(QStringLiteral("migration %1 failed: %2").arg(version + 1).arg(message));
+        if (!indexed && reindexesSearch(version + 1)) {
+            if (!backfillSearchIndex()) {
+                const QString message = m_error;
+                rollback();
+                return fail(QStringLiteral("migration %1 failed: %2").arg(version + 1).arg(message));
+            }
+            indexed = true;
         }
     }
     if (!query.exec(QStringLiteral("PRAGMA user_version = %1").arg(migrations.size()))) {
@@ -881,7 +920,11 @@ bool Store::indexItem(StoreQuery &insert, qint64 id, const QString &title, const
     // found as "hello"; it parts words here as FeedParser::cleanText() parts
     // them in every search, for text that never went through it (an
     // article's content, or a row stored before cleanText() did so).
-    const auto words = [](QString text) { return text.replace(QChar::ByteOrderSwapped, QLatin1Char(' ')); };
+    // Soft hyphens go from every column, as matchExpression() drops them
+    // from the query.
+    const auto words = [](const QString &text) {
+        return withoutSoftHyphens(text).replace(QChar::ByteOrderSwapped, QLatin1Char(' '));
+    };
     insert.addBindValue(id);
     insert.addBindValue(words(title));
     insert.addBindValue(words(author));
@@ -905,7 +948,9 @@ bool Store::backfillSearchIndex() {
 }
 
 QString Store::matchExpression(const QString &query) {
-    QString limited = query.left(maxQueryLength);
+    // Without soft hyphens, as indexItem() stores the text, so a query
+    // pasted with one still finds the word.
+    QString limited = withoutSoftHyphens(query.left(maxQueryLength));
     // Never half of a surrogate pair, which the cut (or a text field's own
     // limit) can leave at the end.
     if (!limited.isEmpty() && limited.back().isHighSurrogate())
@@ -1867,8 +1912,8 @@ QString wordsBody(const Article &article) {
     if (article.content.isEmpty())
         return {};
     if (!article.address.isEmpty())
-        return FeedParser::decodeEntities(withoutLinkTargets(article.content));
-    return FeedParser::plainText(article.content, FeedParser::InlineTags::Join);
+        return withoutSoftHyphens(FeedParser::decodeEntities(withoutLinkTargets(article.content)));
+    return withoutSoftHyphens(FeedParser::plainText(article.content, FeedParser::InlineTags::Join));
 }
 }
 
@@ -1876,11 +1921,20 @@ bool Store::matchesWords(const ArticleFilter &filter, const Article &article) {
     if (!byWords(filter))
         return true;
     std::optional<QString> body;
-    const auto holds = [&](const QString &word, bool inSummary) {
-        for (const QString *field : {&article.title, &article.author})
+    // Soft hyphens leave the text and the words alike, as they do the
+    // search's (withoutSoftHyphens()). The copies share the article's text
+    // unless it has one.
+    const QString title = withoutSoftHyphens(article.title), author = withoutSoftHyphens(article.author),
+                  summary = withoutSoftHyphens(article.summary);
+    const auto holds = [&](const QString &given, bool inSummary) {
+        const QString word = withoutSoftHyphens(given);
+        // A word of only soft hyphens is no text to look for.
+        if (word.isEmpty())
+            return false;
+        for (const QString *field : {&title, &author})
             if (field->contains(word, Qt::CaseInsensitive))
                 return true;
-        if (inSummary && article.summary.contains(word, Qt::CaseInsensitive))
+        if (inSummary && summary.contains(word, Qt::CaseInsensitive))
             return true;
         if (!body)
             body = wordsBody(article);

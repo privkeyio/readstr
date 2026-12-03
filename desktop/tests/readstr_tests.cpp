@@ -978,12 +978,12 @@ private slots:
         {
             Store store;
             QVERIFY2(store.open(path), qPrintable(store.lastError()));
-            QCOMPARE(store.schemaVersion(), 13);
+            QCOMPARE(store.schemaVersion(), 14);
             QVERIFY(store.addFeed("https://a.example.com/feed", "A"));
         }
         Store again;
         QVERIFY2(again.open(path), qPrintable(again.lastError()));
-        QCOMPARE(again.schemaVersion(), 13);
+        QCOMPARE(again.schemaVersion(), 14);
         QCOMPARE(again.feeds().size(), 1);
 
         QSqlDatabase raw = QSqlDatabase::addDatabase("QSQLITE", "raw");
@@ -1086,7 +1086,7 @@ private slots:
         }
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 13);
+        QCOMPARE(store.schemaVersion(), 14);
         QCOMPARE(searchTitles(store, "engine"), QStringList{"Kept title"});
         QCOMPARE(searchTitles(store, "lovelace"), QStringList{"Kept title"});
         QCOMPARE(searchTitles(store, "summary"), QStringList{"Kept title"});
@@ -1098,6 +1098,46 @@ private slots:
         // And the new trigger is in place.
         QVERIFY(store.removeFeed(1));
         QCOMPARE(indexed(path, "engine OR bees"), 0);
+        QCOMPARE(rawExec(path, "INSERT INTO items_fts(items_fts, rank) VALUES('integrity-check', 0)"), QString());
+    }
+
+    // A library indexed before soft hyphens and Latin-1 entities were read
+    // as the reader shows them is indexed again as it migrates, so its
+    // articles are found by the words shown, as new ones are.
+    void searchMigrationReindexesOldArticles()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        const QString title = QString("Co") + QChar(0x00AD) + "operate notes";
+        qint64 id = 0;
+        {
+            Store store;
+            QVERIFY2(store.open(path), qPrintable(store.lastError()));
+            const qint64 feed = store.addFeed("https://a.example.com/feed", "A");
+            ParsedItem item;
+            item.guid = "old";
+            item.title = title;
+            item.content = "<p>A caf&eacute; visit</p>";
+            QCOMPARE(store.saveItems(feed, {item}), 1);
+            id = articleIdOf(store, "old");
+        }
+        // As version 13 indexed it: the word parted at the soft hyphen, and
+        // the entity's name kept as words.
+        QCOMPARE(rawExec(path, QString("INSERT OR REPLACE INTO items_fts (rowid, title, author, body)"
+                                       " VALUES (%1, 'Co operate notes', '', 'A caf&eacute; visit')")
+                                   .arg(id)),
+                 QString());
+        QCOMPARE(rawExec(path, "PRAGMA user_version = 13"), QString());
+        QCOMPARE(indexed(path, "operate AND eacute"), 1);
+
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        QCOMPARE(store.schemaVersion(), 14);
+        QCOMPARE(searchTitles(store, "cooperate"), QStringList{title});
+        QCOMPARE(searchTitles(store, "café"), QStringList{title});
+        QVERIFY(searchTitles(store, "operate").isEmpty());
+        QVERIFY(searchTitles(store, "eacute").isEmpty());
+        QCOMPARE(indexed(path, "visit"), 1);
         QCOMPARE(rawExec(path, "INSERT INTO items_fts(items_fts, rank) VALUES('integrity-check', 0)"), QString());
     }
 
@@ -1232,6 +1272,59 @@ private slots:
         // The last word is a prefix, as it may still be being typed.
         QCOMPARE(searchTitles(store, "brû"), QStringList{"Crème brûlée à São Paulo"});
         QVERIFY(searchTitles(store, "rulee").isEmpty());
+    }
+
+    // An article written with a named entity is found by the word the reader
+    // shows, in its title and in its text, and not by the entity's name.
+    void searchFindsDecodedNamedEntities()
+    {
+        QTemporaryDir dir;
+        Store store;
+        QVERIFY2(store.open(dir.path() + "/readstr.db"), qPrintable(store.lastError()));
+        const qint64 feed = store.addFeed("https://a.example.com/feed", "A");
+        ParsedItem titled;
+        titled.guid = "t";
+        titled.title = FeedParser::plainText("Caf&eacute; review");
+        ParsedItem body;
+        body.guid = "b";
+        body.title = "Body";
+        body.content = "<p>Das &Uuml;bercaf&eacute; an der Stra&szlig;e</p>";
+        QCOMPARE(store.saveItems(feed, {titled, body}), 2);
+        QCOMPARE(searchTitles(store, "café"), QStringList{"Café review"});
+        QCOMPARE(searchTitles(store, "übercafé"), QStringList{"Body"});
+        QCOMPARE(searchTitles(store, "straße"), QStringList{"Body"});
+        QVERIFY(searchTitles(store, "eacute").isEmpty());
+        QVERIFY(searchTitles(store, "uuml").isEmpty());
+    }
+
+    // A soft hyphen, written as `&shy;` or as the character, only marks where
+    // a word may break, so the word is found whole, in the title and in the
+    // text, and a query that holds one finds it too. The shown text keeps it.
+    void searchIgnoresSoftHyphens()
+    {
+        QTemporaryDir dir;
+        Store store;
+        QVERIFY2(store.open(dir.path() + "/readstr.db"), qPrintable(store.lastError()));
+        const qint64 feed = store.addFeed("https://a.example.com/feed", "A");
+        const QChar shy(0x00AD);
+        ParsedItem titled;
+        titled.guid = "t";
+        titled.title = FeedParser::plainText("Co&shy;operate now");
+        QCOMPARE(titled.title, QString("Co") + shy + "operate now");
+        ParsedItem body;
+        body.guid = "b";
+        body.title = "Body";
+        body.content = "<p>We co&shy;operate here</p>";
+        ParsedItem raw;
+        raw.guid = "r";
+        raw.title = "Raw";
+        raw.summary = QString("Re") + shy + "silient things";
+        QCOMPARE(store.saveItems(feed, {titled, body, raw}), 3);
+        QCOMPARE(searchTitles(store, "cooperate"), (QStringList{titled.title, "Body"}));
+        QCOMPARE(searchTitles(store, "resilient"), QStringList{"Raw"});
+        QCOMPARE(searchTitles(store, QString("coop") + shy + "erate"), (QStringList{titled.title, "Body"}));
+        QVERIFY(searchTitles(store, "operate").isEmpty());
+        QCOMPARE(Store::matchExpression(QString("co") + shy + "op " + shy), QString("\"coop\"*"));
     }
 
     // The best match first: a word in the title counts for more than one in
@@ -2140,7 +2233,7 @@ private slots:
             for (int i = 0; i < 8; ++i)
                 threads << QThread::create([&failures, path] {
                     Store store;
-                    if (!store.open(path) || store.schemaVersion() != 13) {
+                    if (!store.open(path) || store.schemaVersion() != 14) {
                         qWarning("%s", qPrintable(store.lastError()));
                         ++failures;
                     }
@@ -2195,7 +2288,7 @@ private slots:
 
         Store writer;
         QVERIFY2(writer.open(path), qPrintable(writer.lastError()));
-        QCOMPARE(writer.schemaVersion(), 13);
+        QCOMPARE(writer.schemaVersion(), 14);
         QCOMPARE(writer.articles({0, false, false, 0}).size(), workers * perRound);
 
         // A reader in the middle of a transaction neither blocks a writer
@@ -2491,6 +2584,40 @@ private slots:
         QFETCH(QString, text);
         QFETCH(QDateTime, expected);
         QCOMPARE(FeedParser::parseDate(text), expected);
+    }
+
+    // An article written with HTML 4's Latin-1 names reads as the accented
+    // word in its title, its summary, and the reader. The names are
+    // case-sensitive, an unknown one stays as written, and an escaped
+    // ampersand is decoded once, so "&amp;eacute;" is the text "&eacute;".
+    void decodesLatin1NamedEntities()
+    {
+        QCOMPARE(FeedParser::plainText("caf&eacute; &Uuml;ber Stra&szlig;e a&nbsp;b &copy; &yuml;"),
+                 QString("café Über Straße a b © ÿ"));
+        QCOMPARE(FeedParser::plainText("&Eacute;t&eacute; &EACUTE; &sup2; &frac14;"), QString("Été &EACUTE; ² ¼"));
+        QCOMPARE(FeedParser::plainText("&bogus; &amp;eacute; &amp;amp;"), QString("&bogus; &eacute; &amp;"));
+        // The first and last of the range sit where the table says they do.
+        QCOMPARE(FeedParser::decodeEntities("&iexcl;&yuml;&shy;"), QString(QChar(0xA1)) + QChar(0xFF) + QChar(0xAD));
+
+        QString error;
+        const auto feed = FeedParser::parse(
+            "<rss version=\"2.0\"><channel><title>Caf&amp;eacute;</title>"
+            "<item><guid>1</guid><title>Caf&amp;eacute; &amp;Uuml;ber &amp;bogus;</title>"
+            "<description>&lt;p&gt;Stra&amp;szlig;e &amp;amp;eacute; &amp;Eacute;t&amp;eacute;&lt;/p&gt;</description>"
+            "</item></channel></rss>",
+            QUrl("https://a.example/"), &error);
+        QVERIFY2(feed, qPrintable(error));
+        QCOMPARE(feed->title, QString("Café"));
+        const ParsedItem &item = feed->items.at(0);
+        QCOMPARE(item.title, QString("Café Über &bogus;"));
+        QCOMPARE(item.summary, QString("Straße &eacute; Été"));
+
+        const QUrl base("https://blog.example.com/");
+        QCOMPARE(Sanitizer::toRichText(item.content, base), QString("<p>Straße &amp;eacute; Été</p>"));
+        QCOMPARE(Sanitizer::toRichText("&Uuml;ber&nbsp;&copy; &yuml; &bogus; &EACUTE;", base),
+                 QString("Über © ÿ &amp;bogus; &amp;EACUTE;"));
+        // A decoded character is text, never markup.
+        QCOMPARE(Sanitizer::toRichText("&lt;b&gt;caf&eacute;&lt;/b&gt;", base), QString("&lt;b&gt;café&lt;/b&gt;"));
     }
 
     void convertsHtmlToPlainText()
@@ -7146,7 +7273,7 @@ private slots:
             QCOMPARE(rawExec(path, statement), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 13);
+        QCOMPARE(store.schemaVersion(), 14);
         QVERIFY(store.filterRules() && store.filterRules()->isEmpty());
         // No rules hide anything, so there is no pass to make.
         bool ran = true;
@@ -7167,7 +7294,7 @@ private slots:
             QCOMPARE(rawExec(path, statement), QString());
         Store again;
         QVERIFY2(again.open(path), qPrintable(again.lastError()));
-        QCOMPARE(again.schemaVersion(), 13);
+        QCOMPARE(again.schemaVersion(), 14);
         QCOMPARE(rawCount(path, "SELECT saves FROM filter_state WHERE applied IS NOT NULL"), 0);
         QVERIFY(again.applyFilterRules({}, &ran));
         QVERIFY(!ran);
@@ -9282,7 +9409,7 @@ private slots:
         QCOMPARE(Sanitizer::toRichText("&lt;script&gt;alert(1)&lt;/script&gt;", base),
                  QString("&lt;script&gt;alert(1)&lt;/script&gt;"));
         QCOMPARE(Sanitizer::toRichText("caf&eacute; &unknown; &#0; &#xD800;", base),
-                 QString("caf&amp;eacute; &amp;unknown; &amp;#0; &amp;#xD800;"));
+                 QString("café &amp;unknown; &amp;#0; &amp;#xD800;"));
         QCOMPARE(Sanitizer::toRichText(QString("a") + QChar(0) + "b", base), QString("a") + QChar(0xFFFD) + "b");
         QCOMPARE(Sanitizer::plainToRichText("1 < 2 <b>"), QString("<p>1 &lt; 2 &lt;b&gt;</p>"));
         QCOMPARE(Sanitizer::plainToRichText({}), QString());
@@ -9896,6 +10023,61 @@ private slots:
                  QSet<qint64>({secondA, articleIdOf(store, "second-often")}));
         states = readStates(store);
         QVERIFY(states.value("second-a").first && !states.value("second-b").first);
+    }
+
+    // A view's words are found across a soft hyphen, `&shy;` in the text or
+    // the character in a title, summary, or author, and a word given with
+    // one finds the word without it, so a mute word is not slipped past.
+    void savedViewWordsIgnoreSoftHyphens()
+    {
+        QTemporaryDir dir;
+        Store store;
+        QVERIFY2(store.open(dir.path() + "/readstr.db"), qPrintable(store.lastError()));
+        const qint64 feed = store.addFeed("https://a.example.com/feed", "A");
+        const QChar shy(0x00AD);
+        ParsedItem text;
+        text.guid = "text";
+        text.title = "Text";
+        text.content = "<p>All about cryp&shy;to today</p>";
+        ParsedItem titled;
+        titled.guid = "title";
+        titled.title = QString("Cryp") + shy + "to";
+        ParsedItem summarized;
+        summarized.guid = "summary";
+        summarized.title = "Summary";
+        summarized.summary = QString("cryp") + shy + "to news";
+        ParsedItem authored;
+        authored.guid = "author";
+        authored.title = "Author";
+        authored.author = QString("Cryp") + shy + "to Desk";
+        ParsedItem plain;
+        plain.guid = "plain";
+        plain.title = "Plain";
+        plain.content = "<p>Nothing of the sort</p>";
+        QCOMPARE(store.saveItems(feed, {text, titled, summarized, authored, plain}), 5);
+        const auto titles = [&store](const ArticleFilter &filter) {
+            QStringList listed = titlesOf(store.articles(filter));
+            listed.sort();
+            return listed;
+        };
+
+        ArticleFilter filter;
+        filter.includeWords = {"crypto"};
+        QCOMPARE(titles(filter), (QStringList{"Author", titled.title, "Summary", "Text"}));
+        filter.includeWords = {QString("cry") + shy + "pto"};
+        QCOMPARE(titles(filter), (QStringList{"Author", titled.title, "Summary", "Text"}));
+        // A word of only soft hyphens finds nothing rather than everything.
+        filter.includeWords = {QString(shy)};
+        QVERIFY(titles(filter).isEmpty());
+
+        // Mute words are not looked for in the summary.
+        filter = {};
+        filter.excludeWords = {"CRYPTO"};
+        QCOMPARE(titles(filter), (QStringList{"Plain", "Summary"}));
+        filter.excludeWords = {QString("crypto") + shy};
+        QCOMPARE(titles(filter), (QStringList{"Plain", "Summary"}));
+        filter.excludeWords = {QString(shy)};
+        QCOMPARE(titles(filter).size(), 5);
     }
 
     void sourceModelListsSavedViews()
@@ -12136,7 +12318,7 @@ private slots:
             QCOMPARE(rawExec(path, statement), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 13);
+        QCOMPARE(store.schemaVersion(), 14);
         QList<Feed> feeds = store.feeds();
         QCOMPARE(feeds.size(), 1);
         const qint64 id = feeds.first().id;
@@ -16882,7 +17064,7 @@ private slots:
         }
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 13);
+        QCOMPARE(store.schemaVersion(), 14);
         QCOMPARE(store.articles({}).first().title, QString("Old"));
         QVERIFY(store.articles({}).first().starred);
         const SyncAccount none = store.syncAccount();
@@ -18304,7 +18486,7 @@ private slots:
         }
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 13);
+        QCOMPARE(store.schemaVersion(), 14);
         QList<Article> articles = store.articles({});
         QCOMPARE(articles.size(), 1);
         QCOMPARE(articles.first().title, QString("Old"));
@@ -18367,7 +18549,7 @@ private slots:
         }
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 13);
+        QCOMPARE(store.schemaVersion(), 14);
         const QList<Feed> feeds = store.feeds();
         QCOMPARE(feeds.size(), 2);
         for (const Feed &feed : feeds) {
@@ -18677,7 +18859,7 @@ private slots:
         {
             Store store;
             QVERIFY2(store.open(path), qPrintable(store.lastError()));
-            QCOMPARE(store.schemaVersion(), 13);
+            QCOMPARE(store.schemaVersion(), 14);
             const QList<Feed> feeds = store.feeds();
             QCOMPARE(feeds.size(), 1);
             QCOMPARE(feeds.first().title, QString("Ada"));
@@ -24196,7 +24378,7 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         {
             Store store;
             QVERIFY2(store.open(path), qPrintable(store.lastError()));
-            QCOMPARE(store.schemaVersion(), 13);
+            QCOMPARE(store.schemaVersion(), 14);
             QVERIFY(store.setSyncAccount(syncNpub(), syncPubkey(), {}));
             QCOMPARE(store.feed(a)->tags, QStringList{"pulled"});
             QCOMPARE(store.syncAccount().publishPending & subscriptionsEditedBit, 0);
@@ -24255,7 +24437,7 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
             QCOMPARE(rawExec(path, statement), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 13);
+        QCOMPARE(store.schemaVersion(), 14);
         const auto generation = [](const QString &db) {
             return rawCount(db, "SELECT generation FROM subscriptions_owner WHERE id = 1");
         };

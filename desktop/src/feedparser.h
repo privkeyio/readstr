@@ -61,8 +61,9 @@ enum class InlineTags { Separate, Join };
 // Drops tags, comments, scripts, and styles, decodes entities, and collapses
 // whitespace.
 QString plainText(const QString &html, InlineTags inlineTags = InlineTags::Separate);
-// Decodes character references (&amp;, &#38;, &#x26;) and the common named
-// entities; anything else is left as written.
+// Decodes character references (&amp;, &#38;, &#x26;), HTML 4's Latin-1 named
+// entities (&eacute;, &Uuml;), and a few common others (&mdash;, &hellip;);
+// anything else is left as written.
 QString decodeEntities(const QString &text);
 // Shortens plain text to at most maxSummaryLength characters, at a word
 // when one ends past the halfway point, with an ellipsis. It takes text that

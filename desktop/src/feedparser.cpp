@@ -11,6 +11,8 @@
 #include <QXmlStreamReader>
 #include <QXmlStreamWriter>
 
+#include <iterator>
+
 namespace {
 const QString atomNamespace = QStringLiteral("http://www.w3.org/2005/Atom");
 // Atom 0.3, whose tagline, issued, and modified elements are still read.
@@ -508,13 +510,36 @@ QString decodeEntity(const QString &name) {
         const char32_t character = code;
         return QString::fromUcs4(&character, 1);
     }
-    static const QHash<QString, QString> named{
-        {"amp", "&"},         {"lt", "<"},          {"gt", ">"},          {"quot", "\""},
-        {"apos", "'"},        {"nbsp", " "},        {"ndash", "–"},  {"mdash", "—"},
-        {"hellip", "…"}, {"lsquo", "‘"},  {"rsquo", "’"},  {"ldquo", "“"},
-        {"rdquo", "”"},  {"copy", "©"},   {"reg", "®"},    {"trade", "™"},
-        {"laquo", "«"},  {"raquo", "»"},  {"middot", "·"}, {"bull", "•"},
-        {"euro", "€"},   {"pound", "£"},  {"deg", "°"},    {"times", "×"}};
+    // HTML 4's Latin-1 names, one for each character from U+00A0 to U+00FF
+    // in order, so an article written with &eacute; or &Uuml; reads as the
+    // accented word in the reader, the list, and the search index. Names are
+    // case-sensitive, as in HTML: &Eacute; is É and &eacute; is é.
+    static constexpr const char *latin1[] = {
+        "nbsp",   "iexcl",  "cent",   "pound",  "curren", "yen",    "brvbar", "sect",   "uml",    "copy",
+        "ordf",   "laquo",  "not",    "shy",    "reg",    "macr",   "deg",    "plusmn", "sup2",   "sup3",
+        "acute",  "micro",  "para",   "middot", "cedil",  "sup1",   "ordm",   "raquo",  "frac14", "frac12",
+        "frac34", "iquest", "Agrave", "Aacute", "Acirc",  "Atilde", "Auml",   "Aring",  "AElig",  "Ccedil",
+        "Egrave", "Eacute", "Ecirc",  "Euml",   "Igrave", "Iacute", "Icirc",  "Iuml",   "ETH",    "Ntilde",
+        "Ograve", "Oacute", "Ocirc",  "Otilde", "Ouml",   "times",  "Oslash", "Ugrave", "Uacute", "Ucirc",
+        "Uuml",   "Yacute", "THORN",  "szlig",  "agrave", "aacute", "acirc",  "atilde", "auml",   "aring",
+        "aelig",  "ccedil", "egrave", "eacute", "ecirc",  "euml",   "igrave", "iacute", "icirc",  "iuml",
+        "eth",    "ntilde", "ograve", "oacute", "ocirc",  "otilde", "ouml",   "divide", "oslash", "ugrave",
+        "uacute", "ucirc",  "uuml",   "yacute", "thorn",  "yuml"};
+    static_assert(std::size(latin1) == 0x100 - 0xA0);
+    static const QHash<QString, QString> named = [] {
+        QHash<QString, QString> table{
+            {"amp", "&"},         {"lt", "<"},          {"gt", ">"},          {"quot", "\""},
+            {"apos", "'"},        {"ndash", "–"},  {"mdash", "—"},  {"hellip", "…"},
+            {"lsquo", "‘"},  {"rsquo", "’"},  {"ldquo", "“"},  {"rdquo", "”"},
+            {"bull", "•"},   {"trade", "™"},  {"euro", "€"}};
+        for (int i = 0; i < int(std::size(latin1)); ++i)
+            table.insert(QString::fromLatin1(latin1[i]), QString(QChar(0xA0 + i)));
+        // A no-break space reads as an ordinary one, as it always has here, so
+        // it collapses with the blanks around it and parts words for the
+        // search like any other space.
+        table.insert(QStringLiteral("nbsp"), QStringLiteral(" "));
+        return table;
+    }();
     return named.value(name, QString());
 }
 }
@@ -591,7 +616,8 @@ QString plainText(const QString &html, InlineTags inlineTags) {
 }
 
 QString decodeEntities(const QString &text) {
-    static const QRegularExpression entity(QStringLiteral("&(#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6}|[A-Za-z]{2,8});"));
+    // A name may hold digits after its first letter, as &sup2; and &frac14; do.
+    static const QRegularExpression entity(QStringLiteral("&(#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6}|[A-Za-z][A-Za-z0-9]{1,7});"));
     if (!text.contains('&'))
         return text;
     QString decoded;
