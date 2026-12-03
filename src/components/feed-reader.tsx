@@ -25,6 +25,7 @@ import {
   type ViewSource,
 } from '@/lib/saved-views'
 import { recordRead, searchHistory, type HistoryRecord } from '@/lib/reading-history'
+import { feedItemsQuery } from '@/lib/feed-items-query'
 import { signOut } from '@/lib/sign-out'
 import { SimplePool } from 'nostr-tools'
 import { 
@@ -397,32 +398,20 @@ export function FeedReader() {
     }
   }, [sidebarView, historyQuery])
 
-  // When tags are selected OR a category is selected, and viewing "All Items", 
-  // we need to filter items to only show items from feeds that match the selected tags/category
-  const filteredFeedIds = useMemo(() => {
-    // Only filter when viewing "All Items" and feeds are loaded
-    if (selectedFeed !== 'all' || feeds.length === 0) return undefined
-    
-    // Filter by tags (tags mode) or by category (when a category is selected)
-    const shouldFilter = (organizationMode === 'tags' && selectedTags.length > 0) || 
-                         (organizationMode === 'categories' && selectedCategoryId)
-    
-    if (!shouldFilter) return undefined
-    
-    // Return all feed IDs from the filtered feeds array (already filtered by getFeeds query)
-    return feeds.map((f: any) => f.id).filter((id: any) => id && typeof id === 'string' && id !== 'undefined')
-  }, [selectedFeed, feeds, organizationMode, selectedTags, selectedCategoryId])
-  
-  // Ensure we don't pass invalid feedId values
-  const safeFeedId = selectedFeed === 'all' ? undefined : (selectedFeed && typeof selectedFeed === 'string' && selectedFeed !== 'undefined' ? selectedFeed : undefined)
-  
-  // Build query input conditionally to avoid serialization issues with undefined
-  const feedQueryInput = useMemo(() => {
-    const input: { feedId?: string; feedIds?: string[] } = {}
-    if (safeFeedId) input.feedId = safeFeedId
-    if (filteredFeedIds && filteredFeedIds.length > 0) input.feedIds = filteredFeedIds
-    return input
-  }, [safeFeedId, filteredFeedIds])
+  // A tags or category view of "All Items" lists only the feeds getFeeds
+  // returned for that filter: none while they load, and nothing at all when no
+  // feed matches, rather than falling back to every article.
+  const itemsQuery = useMemo(
+    () => feedItemsQuery({ selectedFeed, organizationMode, selectedTags, selectedCategoryId, feeds, feedsLoaded: isFeedsFetched }),
+    [selectedFeed, organizationMode, selectedTags, selectedCategoryId, feeds, isFeedsFetched]
+  )
+
+  // A view that is waiting or matches nothing keys the cache with an explicit
+  // empty filter, which the server also answers with no items.
+  const feedQueryInput = useMemo(
+    () => (itemsQuery.state === 'ready' ? itemsQuery.input : { feedIds: [] }),
+    [itemsQuery]
+  )
 
   const updateFeedItemCache = (itemId: string, updater: (item: FeedItem) => Partial<FeedItem>) => {
     utils.feed.getFeedItems.setData(feedQueryInput, (data) => {
@@ -465,14 +454,17 @@ export function FeedReader() {
     })
   }
 
-  const { data: feedItemsData, isLoading: itemsLoading } = api.feed.getFeedItems.useQuery(
+  const { data: feedItemsData, isLoading: itemsQueryLoading } = api.feed.getFeedItems.useQuery(
     feedQueryInput,
     { 
-      enabled: !!user && !!user.npub,
+      enabled: !!user && !!user.npub && itemsQuery.state === 'ready',
       // Don't retry on 500 errors to avoid spamming the server
       retry: false,
     }
   )
+  // A disabled query without data still reports loading, which suits a view
+  // waiting for its feeds but not one that matches no feed.
+  const itemsLoading = itemsQuery.state !== 'empty' && itemsQueryLoading
   
   // Mutations
   const subscribeFeedMutation = api.feed.subscribeFeed.useMutation({
@@ -1960,6 +1952,9 @@ export function FeedReader() {
         showViewOptions={showViewOptions}
         setShowViewOptions={setShowViewOptions}
         viewFilter={viewFilter}
+        // A failed feeds load also lands in 'empty', but the error banner
+        // explains that, so the no-match copy is kept for a loaded list.
+        noMatchingFeeds={itemsQuery.state === 'empty' && !feedsQueryError}
         setViewFilter={setViewFilter}
         sortOrder={sortOrder}
         setSortOrder={setSortOrder}

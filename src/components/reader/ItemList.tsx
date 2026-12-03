@@ -18,6 +18,9 @@ interface ItemListProps {
   showViewOptions: boolean
   setShowViewOptions: React.Dispatch<React.SetStateAction<boolean>>
   viewFilter: 'all' | 'unread' | 'read'
+  // True when the selected tags or category match none of the user's feeds, so
+  // the empty list is not for want of subscriptions.
+  noMatchingFeeds?: boolean
   setViewFilter: React.Dispatch<React.SetStateAction<'all' | 'unread' | 'read'>>
   sortOrder: 'newest' | 'oldest'
   setSortOrder: React.Dispatch<React.SetStateAction<'newest' | 'oldest'>>
@@ -51,6 +54,7 @@ export function ItemList({
   showViewOptions,
   setShowViewOptions,
   viewFilter,
+  noMatchingFeeds = false,
   setViewFilter,
   sortOrder,
   setSortOrder,
@@ -306,6 +310,12 @@ export function ItemList({
                   <div className="skeleton h-3 w-2/3" />
                 </div>
               ))}
+            </div>
+          ) : feedItems.length === 0 && noMatchingFeeds ? (
+            <div className="flex flex-col items-center justify-center p-8 text-center">
+              <div className="text-5xl mb-4">📭</div>
+              <p className="text-lg font-medium text-theme-primary mb-1">No matching feeds</p>
+              <p className="text-sm text-theme-tertiary">None of your feeds has the selected tags or category</p>
             </div>
           ) : feedItems.length === 0 ? (
             <div className="flex flex-col items-center justify-center p-8 text-center">
