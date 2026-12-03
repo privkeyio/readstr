@@ -1808,8 +1808,9 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
         rollback();
         return -1;
     }
-    StoreQuery exists(m_db), upsert(m_db), version(m_db), replace(m_db), index(m_db), synced(m_db);
+    StoreQuery exists(m_db), upsert(m_db), version(m_db), replace(m_db), index(m_db), synced(m_db), rekey(m_db);
     synced.prepare(QStringLiteral("SELECT 1 FROM sync_read WHERE guid = ?"));
+    rekey.prepare(QStringLiteral("UPDATE items SET guid = ? WHERE feed_id = ? AND guid = ?"));
     exists.prepare(QStringLiteral("SELECT id, title, author, summary, content, address, url, filter_flags FROM items"
                                   " WHERE feed_id = ? AND guid = ?"));
     upsert.prepare(QStringLiteral(
@@ -1899,7 +1900,32 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
         exists.addBindValue(item.guid);
         if (!exists.exec())
             return failed(exists);
-        const bool isNew = !exists.next();
+        bool isNew = !exists.next();
+        // Migration 15 keyed an item with no guid, id, or link by its title
+        // with the newly known entity names decoded, but a feed that meant
+        // such a name literally ("&amp;eacute;", or a plain-text title) keeps
+        // sending it under its old key. Its row is found by the decoded key
+        // and given the old one back, so the update below writes the literal
+        // title to it rather than the article being added again.
+        if (isNew && item.title.contains('&') && item.guid == FeedParser::fallbackGuid(item.title, item.content)) {
+            const QString decoded =
+                FeedParser::fallbackGuid(FeedParser::decodeAddedLatin1Entities(item.title), item.content);
+            if (decoded != item.guid) {
+                exists.finish();
+                rekey.addBindValue(item.guid);
+                rekey.addBindValue(feedId);
+                rekey.addBindValue(decoded);
+                if (!rekey.exec())
+                    return failed(rekey);
+                if (rekey.numRowsAffected() > 0) {
+                    exists.addBindValue(feedId);
+                    exists.addBindValue(item.guid);
+                    if (!exists.exec())
+                        return failed(exists);
+                    isNew = !exists.next();
+                }
+            }
+        }
         qint64 rowId = 0;
         // A refresh sends most items again as they were; only new or changed
         // text is indexed again, sparing the sanitizer. The URL counts too:
@@ -1982,6 +2008,7 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
     replace.finish();
     index.finish();
     synced.finish();
+    rekey.finish();
     if (!commit())
         return -1;
     if (markedRead)

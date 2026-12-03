@@ -1277,6 +1277,93 @@ private slots:
         QCOMPARE(rawCount(path, QString("SELECT is_read FROM items WHERE guid = '%1'").arg(creme.guid)), 1);
     }
 
+    // A title-keyed item whose entity's name was meant literally is decoded
+    // and re-keyed by the migration all the same. The feed's next fetch
+    // still keys it by the literal title, so saveItems() finds the row by
+    // the decoded key and gives it the literal one back, with the literal
+    // title, rather than adding the article again; its read and starred
+    // flags stay.
+    void storedTextMigrationRekeyedItemTakesItsLiteralKeyBack()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        const QByteArray xml = "<rss><channel><item><title>Caf&amp;amp;eacute; notes</title>"
+                               "<description>x</description></item></channel></rss>";
+        const auto parsed = FeedParser::parse(xml, QUrl("https://a.example.com/feed"));
+        QVERIFY(parsed && parsed->items.size() == 1);
+        const ParsedItem &item = parsed->items.at(0);
+        QCOMPARE(item.title, QString("Caf&eacute; notes"));
+        QCOMPARE(item.guid, FeedParser::fallbackGuid("Caf&eacute; notes", "x"));
+        const QString decoded = FeedParser::fallbackGuid("Café notes", "x");
+        qint64 feed = 0;
+        {
+            Store store;
+            QVERIFY2(store.open(path), qPrintable(store.lastError()));
+            feed = store.addFeed("https://a.example.com/feed", "A");
+            QCOMPARE(store.saveItems(feed, parsed->items), 1);
+        }
+        QCOMPARE(rawExec(path, "PRAGMA user_version = 14"), QString());
+
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        QCOMPARE(store.schemaVersion(), 15);
+        QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM items WHERE guid = '%1' AND title = 'Café notes'")
+                                    .arg(decoded)),
+                 1);
+        const qint64 id = articleIdOf(store, decoded.toUtf8().constData());
+        QVERIFY(store.setRead(id, true));
+        QVERIFY(store.setStarred(id, true));
+
+        QCOMPARE(store.saveItems(feed, parsed->items), 0);
+        QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM items"), 1);
+        QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM items WHERE id = %1 AND guid = '%2'"
+                                        " AND title = 'Caf&eacute; notes' AND is_read = 1 AND is_starred = 1")
+                                    .arg(id)
+                                    .arg(item.guid)),
+                 1);
+        QVERIFY(searchTitles(store, "café").isEmpty());
+        QCOMPARE(rawExec(path, "INSERT INTO items_fts(items_fts, rank) VALUES('integrity-check', 0)"), QString());
+
+        QCOMPARE(store.saveItems(feed, parsed->items), 0);
+        QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM items"), 1);
+    }
+
+    // A feed that holds an article under its literal title's key and another
+    // under the decoded title's key has its fetch of the literal one update
+    // that row by its own key, and the other row is left as it is.
+    void savingALiteralTitleLeavesTheDecodedTwinAlone()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        const QString literal = FeedParser::fallbackGuid("Caf&eacute; notes", "x");
+        const QString decoded = FeedParser::fallbackGuid("Café notes", "x");
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        const qint64 feed = store.addFeed("https://a.example.com/feed", "A");
+        QList<ParsedItem> items;
+        for (const auto &[guid, title] :
+             {std::pair{literal, QString("Caf&eacute; notes")}, std::pair{decoded, QString("Café notes")}}) {
+            ParsedItem item;
+            item.guid = guid;
+            item.title = title;
+            item.content = "x";
+            items << item;
+        }
+        QCOMPARE(store.saveItems(feed, items), 2);
+        QVERIFY(store.setRead(articleIdOf(store, decoded.toUtf8().constData()), true));
+
+        QCOMPARE(store.saveItems(feed, {items.at(0)}), 0);
+        QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM items"), 2);
+        QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM items WHERE guid = '%1' AND title = 'Caf&eacute; notes'"
+                                        " AND is_read = 0")
+                                    .arg(literal)),
+                 1);
+        QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM items WHERE guid = '%1' AND title = 'Café notes'"
+                                        " AND is_read = 1")
+                                    .arg(decoded)),
+                 1);
+    }
+
     // Two articles of a feed whose decoded titles and content are the same
     // would take the same key: the first the migration reaches takes it and
     // the other keeps its own, so the feed still has one row per guid.
