@@ -308,6 +308,7 @@
   "A pattern can be at most %L1 characters long": "Um padrão pode ter no máximo %L1 caracteres",
   "This is not a valid regular expression: %1": "Esta não é uma expressão regular válida: %1",
   "Regular expressions here cannot use lookarounds or backreferences": "As expressões regulares aqui não podem usar lookarounds nem referências anteriores",
+  "Readstr ignores soft hyphens in articles, so one in a regular expression never matches anything; remove it": "O Readstr ignora os hífenes condicionais nos artigos, por isso um hífen condicional numa expressão regular nunca corresponde a nada; remova-o",
   "Cannot save the filter rules: %1": "Não é possível guardar as regras de filtro: %1",
   "Cannot apply the filter rules: %1": "Não é possível aplicar as regras de filtro: %1",
   "Cannot mark the matching articles read: %1": "Não é possível marcar como lidos os artigos correspondentes: %1",

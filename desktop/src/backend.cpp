@@ -3138,6 +3138,8 @@ QString Backend::filterProblem(const QString &type, const QString &pattern) cons
     case KeywordFilter::Problem::Invalid: return tr("This is not a valid regular expression: %1").arg(detail);
     case KeywordFilter::Problem::Unsupported:
         return tr("Regular expressions here cannot use lookarounds or backreferences");
+    case KeywordFilter::Problem::SoftHyphen:
+        return tr("Readstr ignores soft hyphens in articles, so one in a regular expression never matches anything; remove it");
     }
     return {};
 }
@@ -3148,8 +3150,10 @@ bool Backend::saveFilterRule(int index, const QVariantMap &map) {
         return false;
     QJsonObject object = QJsonObject::fromVariantMap(map);
     object.insert(QStringLiteral("id"), adding ? KeywordFilter::newId() : m_filterRules.at(index).id);
+    // fromJson() keeps a rule saved before soft hyphens were refused in a
+    // pattern; one written now is held to what filterProblem() says.
     const auto rule = KeywordFilter::fromJson(object);
-    if (!rule)
+    if (!rule || KeywordFilter::check(rule->type, rule->pattern) != KeywordFilter::Problem::None)
         return false;
     const QList<KeywordFilter::Rule> before = m_filterRules;
     if (adding)
