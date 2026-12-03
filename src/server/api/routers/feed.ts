@@ -1191,7 +1191,9 @@ export const feedRouter = createTRPCRouter({
       let scopedFeedIds: string[]
       if (input.feedId) {
         scopedFeedIds = subscribedFeedIds.has(input.feedId) ? [input.feedId] : []
-      } else if (sanitizedFeedIds.length > 0) {
+      } else if (input.feedIds !== undefined) {
+        // An explicit feedIds is a filter even when empty, as for a tags view
+        // that matches no feed: it lists nothing, never every article.
         scopedFeedIds = sanitizedFeedIds.filter((id) => subscribedFeedIds.has(id))
       } else {
         scopedFeedIds = [...subscribedFeedIds]
