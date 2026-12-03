@@ -22,6 +22,7 @@
 #include <cerrno>
 #include <cstring>
 #include <tuple>
+#include <utility>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -1073,6 +1074,11 @@ bool Store::decodeStoredLatin1Entities() {
     // article as this one now does.
     remember.prepare(QStringLiteral("INSERT INTO sync_read (guid) SELECT ? WHERE EXISTS"
                                     " (SELECT 1 FROM sync_read WHERE guid = ?) ON CONFLICT DO NOTHING"));
+    // The keys sync_read learns, as (new, old), added only after every row
+    // is written: the same article in two feeds takes the same new key, and
+    // a key this migration adds for the first must not mark the second read
+    // as though another device had read it under that key.
+    QList<std::pair<QString, QString>> learned;
     for (const Change &change : std::as_const(changes)) {
         QString guid = change.guid;
         if (!change.rekeyed.isEmpty()) {
@@ -1107,8 +1113,11 @@ bool Store::decodeStoredLatin1Entities() {
         markRead.addBindValue(guid);
         if (!markRead.exec())
             return fail(markRead.lastError().text());
+        learned.append({guid, change.guid});
+    }
+    for (const auto &[guid, old] : std::as_const(learned)) {
         remember.addBindValue(guid);
-        remember.addBindValue(change.guid);
+        remember.addBindValue(old);
         if (!remember.exec())
             return fail(remember.lastError().text());
     }

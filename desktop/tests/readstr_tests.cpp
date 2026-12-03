@@ -1435,6 +1435,40 @@ private slots:
         QCOMPARE(rawCount(path, QString("SELECT is_read FROM items WHERE guid = '%1'").arg(newTwo)), 1);
     }
 
+    // The same title-keyed article in two feeds takes the same new key in
+    // both. The key the migration adds to sync_read for one copy, from a
+    // read under the old key, is not a read made elsewhere under the new
+    // one, so it leaves the other copy unread whichever feed comes first.
+    void storedTextMigrationKeepsCopiesUnreadByItsOwnKeys()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        const QString oldKey = FeedParser::fallbackGuid("Caf&eacute; one", "a");
+        const QString newKey = FeedParser::fallbackGuid("Café one", "a");
+        {
+            Store store;
+            QVERIFY2(store.open(path), qPrintable(store.lastError()));
+            for (const QString url : {"https://a.example.com/feed", "https://b.example.com/feed"}) {
+                const qint64 feed = store.addFeed(url, url);
+                ParsedItem item;
+                item.guid = oldKey;
+                item.title = "Caf&eacute; one";
+                item.content = "a";
+                QCOMPARE(store.saveItems(feed, {item}), 1);
+            }
+        }
+        QCOMPARE(rawExec(path, QString("INSERT INTO sync_read (guid) VALUES ('%1')").arg(oldKey)), QString());
+        QCOMPARE(rawExec(path, "UPDATE items SET is_read = 0"), QString());
+        QCOMPARE(rawExec(path, "PRAGMA user_version = 14"), QString());
+
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        QCOMPARE(store.schemaVersion(), 15);
+        QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM items WHERE guid = '%1'").arg(newKey)), 2);
+        QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM sync_read WHERE guid = '%1'").arg(newKey)), 1);
+        QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM items WHERE is_read = 1"), 0);
+    }
+
     // saveItems() indexes what is new or changed, a newer version of a
     // replaceable article replaces its words, and an item that goes, as
     // with its feed, leaves the index.
