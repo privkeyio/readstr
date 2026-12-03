@@ -256,28 +256,36 @@ const claimSubscriptionList = async (
     subscriptionListClaimToken: claim.token,
     subscriptionListClaimUntil: new Date(now.getTime() + SUBSCRIPTION_LIST_LEASE_MS),
   }
-  if (!prefs) {
-    try {
-      await db.userPreference.create({ data: { userPubkey, ...data, updatedAt: claim.syncedAt } })
-      return claim
-    } catch (e) {
-      // Another request created the row first, so it is claimed as any other
-      if (!(e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002')) throw e
+  try {
+    if (!prefs) {
+      try {
+        await db.userPreference.create({ data: { userPubkey, ...data, updatedAt: claim.syncedAt } })
+        return claim
+      } catch (e) {
+        // Another request created the row first, so it is claimed as any other
+        if (!(e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002')) throw e
+      }
     }
+    const count = await updateKeepingSyncTime(
+      db,
+      claim,
+      {
+        userPubkey,
+        AND: [
+          { OR: [{ subscriptionListClaimUntil: null }, { subscriptionListClaimUntil: { lt: now } }] },
+          watermarkBefore(createdAt),
+        ],
+      },
+      data,
+    )
+    return count === 1 ? claim : null
+  } catch (e) {
+    // A write that failed in flight may still have committed the claim, which
+    // would hold off every pull until its lease ran out. Releasing it by its
+    // token frees it at once if so, and changes nothing if it never committed.
+    await releaseSubscriptionList(db, userPubkey, claim)
+    throw e
   }
-  const count = await updateKeepingSyncTime(
-    db,
-    claim,
-    {
-      userPubkey,
-      AND: [
-        { OR: [{ subscriptionListClaimUntil: null }, { subscriptionListClaimUntil: { lt: now } }] },
-        watermarkBefore(createdAt),
-      ],
-    },
-    data,
-  )
-  return count === 1 ? claim : null
 }
 
 // Extends the claim's lease once SUBSCRIPTION_LIST_RENEW_MS has passed since it
@@ -996,8 +1004,10 @@ export const feedRouter = createTRPCRouter({
                 // It never goes back, and a pull whose claim another took over
                 // after its lease ran out leaves it alone: that pull may have
                 // written over part of this list, which must then apply again.
+                // Only the claim holder moves the watermark, so a write that
+                // finds no row means another pull took the claim over.
                 if (!applyFailed) {
-                  await updateKeepingSyncTime(
+                  const written = await updateKeepingSyncTime(
                     ctx.db,
                     listClaim,
                     {
@@ -1007,6 +1017,7 @@ export const feedRouter = createTRPCRouter({
                     },
                     { lastSubscriptionSyncCreatedAt: BigInt(listClaim.createdAt) },
                   )
+                  if (written === 0) throw new SubscriptionListClaimLost()
                 }
                 await releaseSubscriptionList(ctx.db, ctx.nostrPubkey, listClaim)
                 listClaim = null
@@ -1032,11 +1043,26 @@ export const feedRouter = createTRPCRouter({
         } catch (e) {
           if (e instanceof SubscriptionListClaimLost) {
             // The pull that took the claim over owns the list and the
-            // watermark now, so this one leaves both and the claim alone. It
-            // also skips refreshing feed contents, even when forced, because
-            // the pull that took over refreshes them once its list is in.
-            listClaim = null
+            // watermark now, so this one leaves both alone, and records no
+            // last sync of its own, as it did not apply its list. The release
+            // is a defensive one: guarded by this pull's token, it clears
+            // nothing another pull holds, and runs before the refresh so a
+            // claim this pull somehow kept is not held through it.
+            // A forced sync still refreshes feed contents, since nothing
+            // guarantees the pull that took over gets as far as refreshing.
             console.warn('⚠️ Auto-sync stopped applying an older subscription list:', e.message)
+            if (listClaim) {
+              const lost = listClaim
+              listClaim = null
+              await releaseSubscriptionList(ctx.db, ctx.nostrPubkey, lost)
+            }
+            if (input?.forceSync === true) {
+              try {
+                await refreshAllUserFeedsInternal(ctx.db, ctx.nostrPubkey)
+              } catch (refreshError) {
+                console.error('❌ Auto-sync error refreshing feeds:', refreshError)
+              }
+            }
           } else {
             console.error('❌ Auto-sync failed:', e)
           }

@@ -306,44 +306,49 @@ describe('claim stress: the create race when no preference row exists', () => {
     expect(rows[0]!.tags).toEqual([`t${Math.max(first, second)}`])
   })
 
-  it('a create that commits and then reports an error leaves its own claim held until the lease runs out', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {})
+  it('a create that commits and then reports an error releases its own claim and still reports the error', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
     const rows = [row('feed-a')]
     const db = fakeDb([feedA], rows)
+    const failure = new Error('connection reset after commit')
     const create = db.userPreference.create.getMockImplementation()!
     db.userPreference.create.mockImplementationOnce(async (args) => {
       await create(args)
-      throw new Error('connection reset after commit')
+      throw failure
     })
     vi.mocked(fetchSubscriptionListFromServer).mockResolvedValue(listAt(LIST_AT))
 
     await sync(db)
 
+    expect(errors).toHaveBeenCalledWith('❌ Auto-sync failed:', failure)
     expect(rows[0]!.tags).toEqual(['old'])
-    expect(db.preferences.prefs!.subscriptionListClaimToken).toEqual(expect.any(String))
-    expect((db.preferences.prefs!.subscriptionListClaimUntil as Date).getTime()).toBeGreaterThan(Date.now() + SUBSCRIPTION_LIST_LEASE_MS - 60_000)
+    expect(db.preferences.prefs).toMatchObject({ subscriptionListClaimToken: null, subscriptionListClaimUntil: null })
 
     await sync(db)
-    expect(rows[0]!.tags).toEqual(['old'])
+    expect(rows[0]!.tags).toEqual([`t${LIST_AT}`])
   })
 
-  it('a claim update that commits and then reports an error leaves the claim held until the lease runs out', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {})
+  it('a claim update that commits and then reports an error releases the claim and still reports the error', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
     const rows = [row('feed-a')]
     const db = fakeDb([feedA], rows)
     db.preferences.prefs = { userPubkey: PUBKEY, updatedAt: BEFORE }
+    const failure = new Error('connection reset after commit')
     const updateMany = db.userPreference.updateMany.getMockImplementation()!
     db.userPreference.updateMany.mockImplementationOnce(async (args) => {
       await updateMany(args)
-      throw new Error('connection reset after commit')
+      throw failure
     })
     vi.mocked(fetchSubscriptionListFromServer).mockResolvedValue(listAt(LIST_AT))
 
     await sync(db)
 
-    expect(db.preferences.prefs!.subscriptionListClaimToken).toEqual(expect.any(String))
-    await sync(db)
+    expect(errors).toHaveBeenCalledWith('❌ Auto-sync failed:', failure)
     expect(rows[0]!.tags).toEqual(['old'])
+    expect(db.preferences.prefs).toMatchObject({ subscriptionListClaimToken: null, subscriptionListClaimUntil: null })
+
+    await sync(db)
+    expect(rows[0]!.tags).toEqual([`t${LIST_AT}`])
   })
 })
 
@@ -390,7 +395,7 @@ describe('claim stress: a throw at every await point', () => {
     // The claim, the watermark and the release, each kept by its first write
     const prefWrites = calls.flatMap((c, i) => (c === 'userPreference.updateMany' ? [i] : []))
     expect(prefWrites).toHaveLength(3)
-    const [claimAt, watermarkAt] = prefWrites as [number, number, number]
+    const [, watermarkAt] = prefWrites as [number, number, number]
     expect(calls.indexOf('userPreference.upsert')).toBeGreaterThan(watermarkAt)
 
     for (let k = 0; k < calls.length; k++) {
@@ -412,12 +417,11 @@ describe('claim stress: a throw at every await point', () => {
 
       const prefs = db.preferences.prefs!
       const advanced = prefs.lastSubscriptionSyncCreatedAt !== undefined
-      // A failure reported for the claim write itself, after it committed, is
-      // the one case left to the lease (see the create race tests).
-      const claimWrite = when === 'after' && k === claimAt
-      // A failed release is left to the lease, as releaseSubscriptionList says
+      // A failed release is left to the lease, as releaseSubscriptionList says.
+      // A claim write that commits and then reports an error is released by
+      // claimSubscriptionList, so it holds nothing either.
       const releaseWrite = thrown === 'userPreference.updateMany' && k > watermarkAt
-      if (!claimWrite && !releaseWrite) {
+      if (!releaseWrite) {
         expect(prefs.subscriptionListClaimToken ?? null, `claim leaked at ${k} ${thrown}`).toBeNull()
       }
       // The watermark only ever covers a list applied in full

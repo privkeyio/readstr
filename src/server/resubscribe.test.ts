@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { feedRouter } from '@/server/api/routers/feed'
+import { feedRouter, SUBSCRIPTION_LIST_LEASE_MS } from '@/server/api/routers/feed'
 import { __resetRateLimitForTests } from '@/server/rate-limit'
 import {
   AFTER,
@@ -1201,21 +1201,79 @@ describe('feed.getFeeds applying a kind 30404 subscription list', () => {
     })
 
     it('leaves the watermark and the claim alone once another pull took over its expired claim', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      try {
+        vi.spyOn(console, 'warn').mockImplementation(() => {})
+        const rows = [row('feed-a')]
+        const db = fakeDb([feedA], rows)
+        const state = keepPrefs(db)
+        let until!: Date
+        const findMany = db.category.findMany.getMockImplementation()!
+        db.category.findMany.mockImplementationOnce(async (args) => {
+          vi.setSystemTime(Date.now() + SUBSCRIPTION_LIST_LEASE_MS + 1000)
+          until = new Date(Date.now() + SUBSCRIPTION_LIST_LEASE_MS)
+          Object.assign(state.prefs!, { subscriptionListClaimToken: 'other-pull', subscriptionListClaimUntil: until })
+          return findMany(args)
+        })
+        remoteList({ rss: [URL_A], tags: { [URL_A]: ['t'] } })
+
+        await sync(db)
+
+        expect(rows[0]!.tags).toEqual(['old'])
+        expect(state.prefs).not.toHaveProperty('lastSubscriptionSyncCreatedAt')
+        expect(state.prefs).toMatchObject({ subscriptionListClaimToken: 'other-pull', subscriptionListClaimUntil: until })
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('records no last sync and refreshes nothing unforced when the watermark write finds the claim taken over', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
       const rows = [row('feed-a')]
-      const db = fakeDb([feedA], rows)
+      const db = fakeDb([rss('feed-a', URL_A, { isActive: true })], rows)
       const state = keepPrefs(db)
-      const until = new Date(Date.now() + 60_000)
+      state.prefs = { userPubkey: PUBKEY, updatedAt: BEFORE }
       const findMany = db.category.findMany.getMockImplementation()!
       db.category.findMany.mockImplementationOnce(async (args) => {
-        Object.assign(state.prefs!, { subscriptionListClaimToken: 'other-pull', subscriptionListClaimUntil: until })
+        state.prefs!.subscriptionListClaimToken = 'other-pull'
         return findMany(args)
       })
       remoteList({ rss: [URL_A], tags: { [URL_A]: ['t'] } })
 
-      await sync(db)
+      await feedRouter.createCaller(ctx(db)).getFeeds()
 
+      expect(db.userPreference.upsert).not.toHaveBeenCalled()
+      expect(fetchAndParseFeed).not.toHaveBeenCalled()
       expect(state.prefs).not.toHaveProperty('lastSubscriptionSyncCreatedAt')
-      expect(state.prefs).toMatchObject({ subscriptionListClaimToken: 'other-pull', subscriptionListClaimUntil: until })
+      expect(state.prefs).toMatchObject({ subscriptionListClaimToken: 'other-pull' })
+    })
+
+    it('still refreshes feed contents on a forced sync whose claim another pull took over', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      try {
+        vi.spyOn(console, 'warn').mockImplementation(() => {})
+        const rows = [row('feed-a')]
+        const db = fakeDb([rss('feed-a', URL_A, { isActive: true })], rows)
+        const state = keepPrefs(db)
+        const findMany = db.category.findMany.getMockImplementation()!
+        db.category.findMany.mockImplementationOnce(async (args) => {
+          vi.setSystemTime(Date.now() + SUBSCRIPTION_LIST_LEASE_MS + 1000)
+          Object.assign(state.prefs!, {
+            subscriptionListClaimToken: 'other-pull',
+            subscriptionListClaimUntil: new Date(Date.now() + SUBSCRIPTION_LIST_LEASE_MS),
+          })
+          return findMany(args)
+        })
+        remoteList({ rss: [URL_A], tags: { [URL_A]: ['t'] } })
+
+        await sync(db)
+
+        expect(fetchAndParseFeed).toHaveBeenCalledWith(URL_A)
+        expect(db.userPreference.upsert).not.toHaveBeenCalled()
+        expect(rows[0]!.tags).toEqual(['old'])
+      } finally {
+        vi.useRealTimers()
+      }
     })
 
     it('takes over a claim whose lease ran out', async () => {
@@ -1299,7 +1357,9 @@ describe('feed.getFeeds applying a kind 30404 subscription list', () => {
       await sync(db)
 
       expect(errors).toHaveBeenCalledWith('❌ Auto-sync failed:', failure)
-      expect(db.userPreference.updateMany).not.toHaveBeenCalled()
+      expect(db.userPreference.updateMany).not.toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ subscriptionListClaimToken: expect.any(String) }) }),
+      )
       expect(rows[0]).toMatchObject({ tags: ['old'] })
       expect(state.prefs).toBeNull()
     })
