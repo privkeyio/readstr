@@ -21,6 +21,8 @@
 #include <atomic>
 #include <cerrno>
 #include <cstring>
+#include <tuple>
+#include <utility>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -322,6 +324,11 @@ const QList<QStringList> migrations = {
         // (reindexesSearch()), so one indexed before soft hyphens and
         // Latin-1 entities were read as the reader shows them is found.
     },
+    {
+        // No change to the schema: migrate() decodes the Latin-1 entities
+        // stored titles, summaries, and authors kept as written
+        // (decodeStoredLatin1Entities()), then indexes every article again.
+    },
 };
 
 // Whether any feed or category is marked as changed here and not published
@@ -342,16 +349,22 @@ constexpr int searchIndexVersion = 7;
 // article indexed earlier holds words the reader does not show: soft hyphens
 // parted a word ("co" "operate" for co&shy;operate), and HTML 4's Latin-1
 // entities in its content stayed as their names ("caf" "eacute") rather than
-// the letter. Only the content is decoded again here; a title or summary
-// stored before then keeps the entity as written, as it was decoded once when
-// the feed was read.
+// the letter. Only the content is decoded again here; the title, summary, and
+// author are decoded by the next migration.
 constexpr int searchSoftHyphenReindexVersion = 14;
+
+// The migration after which migrate() decodes the Latin-1 entities that
+// titles, summaries, and authors stored earlier kept as written
+// (Store::decodeStoredLatin1Entities()), and indexes every article again, so
+// the words it decoded are found.
+constexpr int latin1EntityRedecodeVersion = 15;
 
 // Whether migrate() indexes every article after the migration to `version`.
 // The index is filled with INSERT OR REPLACE, so filling it again over what
 // it holds leaves one row per article.
 bool reindexesSearch(int version) {
-    return version == searchIndexVersion || version == searchSoftHyphenReindexVersion;
+    return version == searchIndexVersion || version == searchSoftHyphenReindexVersion
+           || version == latin1EntityRedecodeVersion;
 }
 
 // Text as it is matched against what a reader types: without soft hyphens
@@ -881,8 +894,9 @@ bool Store::migrate() {
     StoreQuery query(m_db);
     // A fill indexes with this readstr's code, so one already done here
     // leaves a later re-index nothing to change: a library from before
-    // search is indexed once.
-    bool indexed = false;
+    // search is indexed once. It is done once every migration has run, so
+    // it indexes the text as the last of them left it.
+    int indexed = 0;
     for (int version = current; version < migrations.size(); ++version) {
         for (const QString &statement : migrations.at(version)) {
             if (!query.exec(statement)) {
@@ -891,14 +905,18 @@ bool Store::migrate() {
                 return fail(QStringLiteral("migration %1 failed: %2").arg(version + 1).arg(message));
             }
         }
-        if (!indexed && reindexesSearch(version + 1)) {
-            if (!backfillSearchIndex()) {
-                const QString message = m_error;
-                rollback();
-                return fail(QStringLiteral("migration %1 failed: %2").arg(version + 1).arg(message));
-            }
-            indexed = true;
+        if (version + 1 == latin1EntityRedecodeVersion && !decodeStoredLatin1Entities()) {
+            const QString message = m_error;
+            rollback();
+            return fail(QStringLiteral("migration %1 failed: %2").arg(version + 1).arg(message));
         }
+        if (!indexed && reindexesSearch(version + 1))
+            indexed = version + 1;
+    }
+    if (indexed && !backfillSearchIndex()) {
+        const QString message = m_error;
+        rollback();
+        return fail(QStringLiteral("migration %1 failed: %2").arg(indexed).arg(message));
     }
     if (!query.exec(QStringLiteral("PRAGMA user_version = %1").arg(migrations.size()))) {
         rollback();
@@ -945,6 +963,200 @@ bool Store::backfillSearchIndex() {
                                   items.value(6).toString())))
             return false;
     return !items.lastError().isValid() || fail(items.lastError().text());
+}
+
+bool Store::decodeStoredLatin1Entities() {
+    // A readstr older than migration 14 decoded only a few named entities in a
+    // title, summary, or author as it read the feed, and stored the rest as
+    // written: "Caf&eacute;" rather than "Café". Only the names it did not
+    // know are decoded here, as it always left those as written, so finding
+    // one means it most likely skipped it. Decoding the stored text again in
+    // full would be wrong: a literal "&amp;" in it came from "&amp;amp;" and
+    // is meant to show as written.
+    //
+    // So, rarely, is a "&eacute;" that came from "&amp;eacute;", or from a
+    // field read as plain text: a JSON Feed title, an Atom title or summary
+    // of type "text" (Atom's default, which readAtomText() only cleans), or
+    // an Atom author's name. It is decoded too. The feed's next fetch writes
+    // the literal text back to an article it still lists, as changed text,
+    // so its words are indexed and its filter flags worked out again. Only
+    // an article keyed by its title, as below, is then added again beside
+    // it; in Atom that is an entry with neither id nor link, which Atom does
+    // not allow.
+    //
+    // None of the new characters is one FeedParser::cleanText() drops or
+    // makes a space, so the text needs no cleaning again, and each is
+    // shorter than its name, so a summary still fits. Nostr articles and
+    // authors' feeds are left out: their text is never decoded, so an
+    // entity there is what the author wrote.
+    //
+    // One pass over the articles, reading only those with an '&' in one of
+    // the three columns, and the feeds likewise, in the migration's
+    // transaction. migrate() then indexes every article again, which costs
+    // what migration 14's re-index did.
+    const KeywordFilter::Rules *rules = compiledFilterRules();
+    if (!rules)
+        return false;
+    StoreQuery read(m_db);
+    read.setForwardOnly(true);
+    if (!read.exec(QStringLiteral("SELECT i.id, i.feed_id, i.guid, i.title, i.summary, i.author, i.content,"
+                                  " i.address, i.url FROM items i"
+                                  " JOIN feeds f ON f.id = i.feed_id WHERE f.url NOT GLOB 'npub1*'"
+                                  " AND (instr(i.title, '&') OR instr(i.summary, '&') OR instr(i.author, '&'))")))
+        return fail(read.lastError().text());
+    struct Change {
+        qint64 id = 0;
+        qint64 feed = 0;
+        QString guid;
+        // The guid the item would have now, when it is keyed by its title.
+        QString rekeyed;
+        QVariant title, summary, author;
+        int flags = 0;
+    };
+    QList<Change> changes;
+    while (read.next()) {
+        const auto decoded = [&read](int column) {
+            const QVariant value = read.value(column);
+            const QString text = value.toString();
+            const QString after = FeedParser::decodeAddedLatin1Entities(text);
+            return after == text ? value : QVariant(after);
+        };
+        Change change{read.value(0).toLongLong(), read.value(1).toLongLong(), read.value(2).toString(), {},
+                      decoded(3), decoded(4), decoded(5)};
+        const QString storedTitle = read.value(3).toString();
+        const QString decodedTitle = change.title.toString();
+        if (decodedTitle == storedTitle && change.summary == read.value(4) && change.author == read.value(5))
+            continue;
+        // An item with no guid, id, or link is keyed by a hash of the title
+        // and content it was read with (FeedParser::fallbackGuid()), which
+        // saveItems() stores as they were hashed. Once its title is decoded,
+        // the next fetch hashes the decoded one, so the row takes that key
+        // too, or the fetch would add the article again beside it.
+        const QString content = read.value(6).toString();
+        if (decodedTitle != storedTitle && change.guid == FeedParser::fallbackGuid(storedTitle, content))
+            change.rekeyed = FeedParser::fallbackGuid(decodedTitle, content);
+        // The flags the rules give the decoded text, worked out as
+        // applyFilterRules() does from what the library holds, so a library
+        // migrated by a headless refresh lists what the window would after
+        // its pass. Like that pass, this writes only the flags and never the
+        // read state: a mark-read rule marks an article read only as it
+        // arrives.
+        if (rules->isEmpty()) {
+            change.flags = 0;
+        } else {
+            const QString summary = change.summary.toString(), address = read.value(7).toString(),
+                          url = read.value(8).toString();
+            change.flags =
+                rules
+                    ->evaluateLazily(decodedTitle,
+                                     [&] { return filterBody(summary, content, address, url); },
+                                     change.author.toString())
+                    .flags();
+        }
+        changes << change;
+    }
+    if (read.lastError().isValid())
+        return fail(read.lastError().text());
+    read.finish();
+
+    StoreQuery taken(m_db), update(m_db), markRead(m_db), remember(m_db);
+    taken.prepare(QStringLiteral("SELECT 1 FROM items WHERE feed_id = ? AND guid = ?"));
+    update.prepare(QStringLiteral(
+        "UPDATE items SET title = ?, summary = ?, author = ?, guid = ?, filter_flags = ? WHERE id = ?"));
+    // Read on another device that keys it by its decoded title already, as
+    // applyReadGuids() would have marked it had the row had that key then.
+    // Only from unread to read, with no read time of this machine's.
+    markRead.prepare(QStringLiteral("UPDATE items SET is_read = 1 WHERE id = ? AND is_read = 0"
+                                    " AND EXISTS (SELECT 1 FROM sync_read WHERE guid = ?)"));
+    // Read in the list last pulled under its old key: the list names it
+    // under the new one too, so a list published from it (when no copy of
+    // the relays' own is kept) carries the read to the devices that key the
+    // article as this one now does.
+    remember.prepare(QStringLiteral("INSERT INTO sync_read (guid) SELECT ? WHERE EXISTS"
+                                    " (SELECT 1 FROM sync_read WHERE guid = ?) ON CONFLICT DO NOTHING"));
+    // The keys sync_read learns, as (new, old), added only after every row
+    // is written: the same article in two feeds takes the same new key, and
+    // a key this migration adds for the first must not mark the second read
+    // as though another device had read it under that key.
+    QList<std::pair<QString, QString>> learned;
+    for (const Change &change : std::as_const(changes)) {
+        QString guid = change.guid;
+        if (!change.rekeyed.isEmpty()) {
+            // A fetch since readstr decoded these names already added the
+            // article under its new key, so this row keeps its own: a feed
+            // has one row per guid. Its text is still decoded, as that is
+            // what the feed meant.
+            taken.addBindValue(change.feed);
+            taken.addBindValue(change.rekeyed);
+            if (!taken.exec())
+                return fail(taken.lastError().text());
+            if (!taken.next())
+                guid = change.rekeyed;
+            taken.finish();
+        }
+        update.addBindValue(change.title);
+        update.addBindValue(change.summary);
+        update.addBindValue(change.author);
+        update.addBindValue(guid);
+        update.addBindValue(change.flags);
+        update.addBindValue(change.id);
+        if (!update.exec())
+            return fail(update.lastError().text());
+        if (guid == change.guid)
+            continue;
+        // The old key stays in sync_read, so `readstr sync` may count it as
+        // waiting for an article while a device on an older readstr still
+        // publishes it, and a read made there under the old key does not
+        // reach this row. Only an article keyed by its title (no guid, id,
+        // or link) whose title held a newly decoded entity is affected.
+        markRead.addBindValue(change.id);
+        markRead.addBindValue(guid);
+        if (!markRead.exec())
+            return fail(markRead.lastError().text());
+        learned.append({guid, change.guid});
+    }
+    for (const auto &[guid, old] : std::as_const(learned)) {
+        remember.addBindValue(guid);
+        remember.addBindValue(old);
+        if (!remember.exec())
+            return fail(remember.lastError().text());
+    }
+
+    // A feed's own title is kept from when it was subscribed to, so it
+    // would never be read again; its description is, but is decoded here
+    // too, so it reads right before the next fetch. A title that is the
+    // feed's URL is a placeholder (updateFeedDetails()) and stays as it is.
+    StoreQuery feeds(m_db);
+    feeds.setForwardOnly(true);
+    if (!feeds.exec(QStringLiteral("SELECT id, title, description FROM feeds WHERE url NOT GLOB 'npub1*'"
+                                   " AND ((instr(title, '&') AND title <> url) OR instr(description, '&'))")))
+        return fail(feeds.lastError().text());
+    QList<std::tuple<qint64, QString, QVariant>> feedChanges;
+    while (feeds.next()) {
+        const QString title = feeds.value(1).toString();
+        const QString description = feeds.value(2).toString();
+        const QString decodedDescription = FeedParser::decodeAddedLatin1Entities(description);
+        feedChanges.append({feeds.value(0).toLongLong(), FeedParser::decodeAddedLatin1Entities(title),
+                            decodedDescription == description ? feeds.value(2) : QVariant(decodedDescription)});
+    }
+    if (feeds.lastError().isValid())
+        return fail(feeds.lastError().text());
+    feeds.finish();
+    update.prepare(QStringLiteral("UPDATE feeds SET title = CASE WHEN title = url THEN title ELSE ? END,"
+                                  " description = ? WHERE id = ?"));
+    for (const auto &[id, title, description] : std::as_const(feedChanges)) {
+        update.addBindValue(title);
+        update.addBindValue(description);
+        update.addBindValue(id);
+        if (!update.exec())
+            return fail(update.lastError().text());
+    }
+    // filter_state.applied is left as it is. No rule reads a feed's title or
+    // description, only an article's title, text, and author, so the flags
+    // of the articles whose text changed, worked out above, are the only
+    // ones the decoding moves; a pass still owed for rules saved earlier
+    // runs when it would have.
+    return true;
 }
 
 QString Store::matchExpression(const QString &query) {
@@ -1596,8 +1808,9 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
         rollback();
         return -1;
     }
-    StoreQuery exists(m_db), upsert(m_db), version(m_db), replace(m_db), index(m_db), synced(m_db);
+    StoreQuery exists(m_db), upsert(m_db), version(m_db), replace(m_db), index(m_db), synced(m_db), rekey(m_db);
     synced.prepare(QStringLiteral("SELECT 1 FROM sync_read WHERE guid = ?"));
+    rekey.prepare(QStringLiteral("UPDATE items SET guid = ? WHERE feed_id = ? AND guid = ?"));
     exists.prepare(QStringLiteral("SELECT id, title, author, summary, content, address, url, filter_flags FROM items"
                                   " WHERE feed_id = ? AND guid = ?"));
     upsert.prepare(QStringLiteral(
@@ -1687,7 +1900,32 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
         exists.addBindValue(item.guid);
         if (!exists.exec())
             return failed(exists);
-        const bool isNew = !exists.next();
+        bool isNew = !exists.next();
+        // Migration 15 keyed an item with no guid, id, or link by its title
+        // with the newly known entity names decoded, but a feed that meant
+        // such a name literally ("&amp;eacute;", or a plain-text title) keeps
+        // sending it under its old key. Its row is found by the decoded key
+        // and given the old one back, so the update below writes the literal
+        // title to it rather than the article being added again.
+        if (isNew && item.title.contains('&') && item.guid == FeedParser::fallbackGuid(item.title, item.content)) {
+            const QString decoded =
+                FeedParser::fallbackGuid(FeedParser::decodeAddedLatin1Entities(item.title), item.content);
+            if (decoded != item.guid) {
+                exists.finish();
+                rekey.addBindValue(item.guid);
+                rekey.addBindValue(feedId);
+                rekey.addBindValue(decoded);
+                if (!rekey.exec())
+                    return failed(rekey);
+                if (rekey.numRowsAffected() > 0) {
+                    exists.addBindValue(feedId);
+                    exists.addBindValue(item.guid);
+                    if (!exists.exec())
+                        return failed(exists);
+                    isNew = !exists.next();
+                }
+            }
+        }
         qint64 rowId = 0;
         // A refresh sends most items again as they were; only new or changed
         // text is indexed again, sparing the sanitizer. The URL counts too:
@@ -1770,6 +2008,7 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
     replace.finish();
     index.finish();
     synced.finish();
+    rekey.finish();
     if (!commit())
         return -1;
     if (markedRead)

@@ -729,6 +729,9 @@ private:
     bool indexItem(StoreQuery &insert, qint64 id, const QString &title, const QString &author, const QString &body);
     bool prepareIndex(StoreQuery &insert);
     bool backfillSearchIndex();
+    // Migration 15's work: decodes the Latin-1 entities that an older
+    // readstr left as written in stored titles, summaries, and authors.
+    bool decodeStoredLatin1Entities();
     // The rules as saved, compiled once for as long as they stay the same.
     const KeywordFilter::Rules *compiledFilterRules();
     // The filter rules as kept, one JSON text each, in order.
