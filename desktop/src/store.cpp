@@ -330,9 +330,16 @@ const QList<QStringList> migrations = {
         // (decodeStoredLatin1Entities()), then indexes every article again.
     },
     {
+        // No change to the schema. migrate() once worked out again here the
+        // filter flags of the articles whose matching ignoring soft hyphens
+        // can change; the next migration does that for every article now.
+    },
+    {
         // No change to the schema: migrate() works out again the filter
-        // flags of the articles whose matching ignoring soft hyphens can
-        // change (refilterSoftHyphenatedItems()).
+        // flags of the articles whose matching ignoring every invisible
+        // character, not only soft hyphens, can change
+        // (refilterInvisibleCharacterItems()), and indexes every article
+        // again.
     },
 };
 
@@ -364,22 +371,29 @@ constexpr int searchSoftHyphenReindexVersion = 14;
 // the words it decoded are found.
 constexpr int latin1EntityRedecodeVersion = 15;
 
-// The migration after which migrate() works out again the filter flags that
-// were worked out while the rules still read soft hyphens
-// (Store::refilterSoftHyphenatedItems()).
+// The migration after which migrate() worked out again the filter flags
+// that were worked out while the rules still read soft hyphens. Migration
+// 17 does it now, for them and the other invisible characters alike.
 constexpr int filterSoftHyphenVersion = 16;
+
+// The migration after which migrate() works out again the filter flags that
+// were worked out while the rules still read invisible characters, soft
+// hyphens among them (Store::refilterInvisibleCharacterItems()), and indexes
+// every article again, as one indexed earlier was parted at each of them
+// ("cry" "pto" for cry&#8203;pto).
+constexpr int filterInvisibleVersion = 17;
 
 // Whether migrate() indexes every article after the migration to `version`.
 // The index is filled with INSERT OR REPLACE, so filling it again over what
 // it holds leaves one row per article.
 bool reindexesSearch(int version) {
     return version == searchIndexVersion || version == searchSoftHyphenReindexVersion
-           || version == latin1EntityRedecodeVersion;
+           || version == latin1EntityRedecodeVersion || version == filterInvisibleVersion;
 }
 
 // The search, saved views' words, and the filter rules all read text without
-// its soft hyphens, in the one way KeywordFilter has it.
-using KeywordFilter::withoutSoftHyphens;
+// its invisible characters, in the one way KeywordFilter has it.
+using KeywordFilter::withoutInvisibles;
 
 // Title, author, and body, as bm25() weighs a match in each.
 const char searchScore[] = "bm25(items_fts, 10.0, 5.0, 1.0)";
@@ -913,7 +927,16 @@ bool Store::migrate() {
             rollback();
             return fail(QStringLiteral("migration %1 failed: %2").arg(version + 1).arg(message));
         }
-        if (version + 1 == filterSoftHyphenVersion && !refilterSoftHyphenatedItems()) {
+        // Migration 16 worked out again the flags of the articles that read
+        // differently once the rules ignored soft hyphens. It does nothing
+        // now: a soft hyphen is one of the invisible characters, and
+        // migration 17, which always follows it in this transaction, before
+        // user_version is written, works out the flags of every article
+        // whenever 16 would have worked out any, so a library that ran both
+        // would read its articles twice for the flags of one pass.
+        static_assert(filterSoftHyphenVersion < filterInvisibleVersion,
+                      "migration 17 refilters what migration 16 did");
+        if (version + 1 == filterInvisibleVersion && !refilterInvisibleCharacterItems()) {
             const QString message = m_error;
             rollback();
             return fail(QStringLiteral("migration %1 failed: %2").arg(version + 1).arg(message));
@@ -946,10 +969,10 @@ bool Store::indexItem(StoreQuery &insert, qint64 id, const QString &title, const
     // found as "hello"; it parts words here as FeedParser::cleanText() parts
     // them in every search, for text that never went through it (an
     // article's content, or a row stored before cleanText() did so).
-    // Soft hyphens go from every column, as matchExpression() drops them
-    // from the query.
+    // Invisible characters go from every column, as matchExpression() drops
+    // them from the query.
     const auto words = [](const QString &text) {
-        return withoutSoftHyphens(text).replace(QChar::ByteOrderSwapped, QLatin1Char(' '));
+        return withoutInvisibles(text).replace(QChar::ByteOrderSwapped, QLatin1Char(' '));
     };
     insert.addBindValue(id);
     insert.addBindValue(words(title));
@@ -1167,52 +1190,42 @@ bool Store::decodeStoredLatin1Entities() {
     return true;
 }
 
-bool Store::refilterSoftHyphenatedItems() {
-    // A readstr older than migration 16 matched the filter rules against
-    // text that still held its soft hyphens, so a rule hiding "crypto" let
-    // "cryp&shy;to" through, and its stored flags say so. They are worked
-    // out again here, in the migration's transaction, so a library migrated
-    // by a headless refresh lists what the window would with no window
-    // started. filter_state.applied is left as it is: the rules are the
-    // same, and the flags this writes are the ones a pass for them would.
-    // Changing KeywordFilter::flagsKey() instead would make the window go
-    // over every article once, and a headless command never.
+bool Store::refilterInvisibleCharacterItems() {
+    // A readstr older than migration 17 matched the filter rules against
+    // text that still held its invisible characters, so a rule hiding
+    // "crypto" let "cryp&shy;to" and "cry&#8203;pto" through, and its stored
+    // flags say so. They are worked out again here, in the migration's
+    // transaction, so a library migrated by a headless refresh lists what
+    // the window would with no window started. filter_state.applied is left
+    // as it is: the rules are the same, and the flags this writes are the
+    // ones a pass for them would. Changing KeywordFilter::flagsKey() instead
+    // would make the window go over every article once, and a headless
+    // command never.
     //
-    // Only an article whose text holds a soft hyphen can read differently
-    // now, unless a rule's own pattern holds one: a word or phrase then
-    // loses it and can match any article, and a regular expression, kept as
-    // written, can no longer match one. So with such a rule every article is
-    // read, as a pass over the library would; otherwise only those whose
-    // title, summary, or author holds one, or whose content holds one or
-    // could write one as an entity (&shy;, &#173;, &#xAD;, in any case or
-    // with leading zeros). That test is loose, as reading too many only
-    // costs time. Finding them reads every article's text once, in SQL; the
-    // filterBody() of each one found, which runs it through the sanitizer
-    // when a rule reads the text, is what a pass costs per article. Like that
-    // pass, this writes only the flags and never the read state: a mark-read
-    // rule marks an article read only as it arrives.
+    // Every article is read, rather than only those that hold one: there
+    // are far more of these characters, and more ways for content to write
+    // each as an entity, than a test in SQL keeps right, and this runs once.
+    // The filterBody() of each, which runs it through the sanitizer when a
+    // rule reads the text, is what a pass costs per article. Like that pass,
+    // this writes only the flags and never the read state: a mark-read rule
+    // marks an article read only as it arrives.
     const auto rules = filterRules();
     if (!rules)
         return false;
     const KeywordFilter::Rules compiled(*rules);
-    const bool everyItem = std::any_of(rules->begin(), rules->end(), [](const KeywordFilter::Rule &rule) {
-        return rule.enabled && rule.pattern.contains(QChar(0x00AD));
-    });
     // With no rule to apply now, an older readstr applied none either, and
     // the flags are as a pass leaves them, unless a rule it did apply is now
-    // skipped for being soft hyphens only. Every article is then read below,
-    // and the flags that rule set are cleared, as no rule matches.
-    if (compiled.isEmpty() && !everyItem)
+    // skipped for being invisible characters only. Every article is then
+    // read below, and the flags that rule set are cleared, as no rule
+    // matches.
+    const bool invisibleRule = std::any_of(rules->begin(), rules->end(), [](const KeywordFilter::Rule &rule) {
+        return rule.enabled && withoutInvisibles(rule.pattern).size() != rule.pattern.size();
+    });
+    if (compiled.isEmpty() && !invisibleRule)
         return true;
-    const QString softHyphenated = QStringLiteral(" WHERE instr(title, char(173)) OR instr(author, char(173))"
-                                                  " OR instr(summary, char(173)) OR instr(content, char(173))"
-                                                  " OR content LIKE '%&shy%' OR content LIKE '%&#%173%'"
-                                                  " OR content LIKE '%&#x%ad%'");
     StoreQuery read(m_db);
     read.setForwardOnly(true);
-    if (!read.exec(QStringLiteral("SELECT id, filter_flags, title, author, summary, content, address, url"
-                                  " FROM items%1")
-                       .arg(everyItem ? QString() : softHyphenated)))
+    if (!read.exec(QStringLiteral("SELECT id, filter_flags, title, author, summary, content, address, url FROM items")))
         return fail(read.lastError().text());
     QList<std::pair<qint64, int>> changes;
     while (read.next()) {
@@ -1244,11 +1257,16 @@ bool Store::refilterSoftHyphenatedItems() {
 }
 
 QString Store::matchExpression(const QString &query) {
-    // Without soft hyphens, as indexItem() stores the text, so a query
-    // pasted with one still finds the word.
-    QString limited = withoutSoftHyphens(query.left(maxQueryLength));
-    // Never half of a surrogate pair, which the cut (or a text field's own
-    // limit) can leave at the end.
+    // Without invisible characters, as indexItem() stores the text, so a
+    // query pasted with one still finds the word. They go before the cut,
+    // so a query that starts with many of them still keeps its words. Never
+    // half of a surrogate pair at the end, which a text field's own limit
+    // can leave there before, and the cut after; withoutInvisibles() makes
+    // any other lone half U+FFFD.
+    QString typed = query;
+    if (!typed.isEmpty() && typed.back().isHighSurrogate())
+        typed.chop(1);
+    QString limited = withoutInvisibles(typed).left(maxQueryLength);
     if (!limited.isEmpty() && limited.back().isHighSurrogate())
         limited.chop(1);
     // Control characters become spaces and bidirectional formatting goes,
@@ -2235,8 +2253,8 @@ QString wordsBody(const Article &article) {
     if (article.content.isEmpty())
         return {};
     if (!article.address.isEmpty())
-        return withoutSoftHyphens(FeedParser::decodeEntities(withoutLinkTargets(article.content)));
-    return withoutSoftHyphens(FeedParser::plainText(article.content, FeedParser::InlineTags::Join));
+        return withoutInvisibles(FeedParser::decodeEntities(withoutLinkTargets(article.content)));
+    return withoutInvisibles(FeedParser::plainText(article.content, FeedParser::InlineTags::Join));
 }
 }
 
@@ -2244,14 +2262,14 @@ bool Store::matchesWords(const ArticleFilter &filter, const Article &article) {
     if (!byWords(filter))
         return true;
     std::optional<QString> body;
-    // Soft hyphens leave the text and the words alike, as they do the
-    // search's (withoutSoftHyphens()). The copies share the article's text
-    // unless it has one.
-    const QString title = withoutSoftHyphens(article.title), author = withoutSoftHyphens(article.author),
-                  summary = withoutSoftHyphens(article.summary);
+    // Invisible characters leave the text and the words alike, as they do
+    // the search's (withoutInvisibles()). The copies share the article's
+    // text unless it has one.
+    const QString title = withoutInvisibles(article.title), author = withoutInvisibles(article.author),
+                  summary = withoutInvisibles(article.summary);
     const auto holds = [&](const QString &given, bool inSummary) {
-        const QString word = withoutSoftHyphens(given);
-        // A word of only soft hyphens is no text to look for.
+        const QString word = withoutInvisibles(given);
+        // A word of only invisible characters is no text to look for.
         if (word.isEmpty())
             return false;
         for (const QString *field : {&title, &author})

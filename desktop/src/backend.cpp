@@ -3138,8 +3138,8 @@ QString Backend::filterProblem(const QString &type, const QString &pattern) cons
     case KeywordFilter::Problem::Invalid: return tr("This is not a valid regular expression: %1").arg(detail);
     case KeywordFilter::Problem::Unsupported:
         return tr("Regular expressions here cannot use lookarounds or backreferences");
-    case KeywordFilter::Problem::SoftHyphen:
-        return tr("Readstr ignores soft hyphens in articles, so one in a regular expression never matches anything; remove it");
+    case KeywordFilter::Problem::Invisible:
+        return tr("Readstr ignores invisible characters such as soft hyphens and zero-width spaces in articles, so one in a regular expression never matches anything; remove it");
     }
     return {};
 }
