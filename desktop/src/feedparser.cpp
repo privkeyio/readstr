@@ -671,6 +671,12 @@ bool isBidiFormat(QChar character) {
            || (code >= 0x2066 && code <= 0x2069);
 }
 
+// U+FFFE is no character but a byte-order mark read in the wrong byte order,
+// so it carries no text.
+bool readsAsSpace(QChar character) {
+    return character.category() == QChar::Other_Control || character == QChar::ByteOrderSwapped;
+}
+
 QString summarize(QString text) {
     if (text.size() <= maxSummaryLength)
         return text;
@@ -688,10 +694,9 @@ QString cleanText(const QString &input) {
     QString text;
     text.reserve(input.size());
     for (const QChar character : input) {
-        // U+FFFE is no character but a byte-order mark read in the wrong
-        // byte order, so it carries no text; as a space it parts words, as it
-        // does for the search, rather than joining them.
-        if (character.category() == QChar::Other_Control || character == QChar::ByteOrderSwapped)
+        // As a space U+FFFE parts words, as it does for the search, rather
+        // than joining them.
+        if (readsAsSpace(character))
             text += ' ';
         else if (!isBidiFormat(character))
             text += character;

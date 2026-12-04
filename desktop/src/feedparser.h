@@ -80,6 +80,11 @@ QString summarize(QString text);
 // Bidirectional formatting characters (embeddings, overrides, isolates, and
 // marks), which can make text read differently than it is.
 bool isBidiFormat(QChar character);
+// Whether a character carries no text and parts the words on either side of
+// it, as a space does: a control character, or U+FFFE, a byte-order mark
+// read in the wrong byte order. cleanText() makes each a space, and the
+// sanitizer shows each as one.
+bool readsAsSpace(QChar character);
 // Control characters and U+FFFE become spaces, bidirectional formatting
 // characters go, and whitespace collapses, as for every text field a feed
 // gives. The sanitizer drops the embeddings, overrides and isolates from an
