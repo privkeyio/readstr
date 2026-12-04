@@ -1730,8 +1730,8 @@ private slots:
             {
                 Store store;
                 QVERIFY2(store.open(path), qPrintable(store.lastError()));
-                QList<KeywordFilter::Rule> rules{filterRule(QString(QChar(0x200B)) + QString::fromUcs4(U"\U000E0041"),
-                                                            KeywordFilter::Target::Any)};
+                const QString rulePattern = QString(QChar(0x200B)) + QString::fromUcs4(U"\U000E0041");
+                QList<KeywordFilter::Rule> rules{filterRule(rulePattern, KeywordFilter::Target::Any)};
                 if (disabledRule) {
                     rules << filterRule("crypto", KeywordFilter::Target::Any);
                     rules.last().enabled = false;
@@ -1740,11 +1740,12 @@ private slots:
                 const qint64 feed = store.addFeed("https://a.example.com/feed", "A");
                 ParsedItem item;
                 item.guid = "content";
-                item.title = "Notes";
+                item.title = "Notes" + rulePattern;
                 item.content = "<p>cry&#8203;pto</p>";
                 QCOMPARE(store.saveItems(feed, {item}), 1);
             }
-            // As an older readstr left it, the rule hiding the article.
+            // The older readstr matched the rule against the title as written
+            // and hid the article, so its flags are put back as it left them.
             QCOMPARE(rawExec(path, "UPDATE items SET filter_flags = 1"), QString());
             QCOMPARE(rawExec(path, "PRAGMA user_version = 16"), QString());
 
@@ -2369,21 +2370,25 @@ private slots:
     // so a value starting with U+FFFE was stored byte-swapped and one starting
     // with U+FEFF lost it. Every text is kept as it came, and found. Inside a
     // word, U+FEFF is an invisible character the search ignores, so the word
-    // is found whole, while U+FFFE parts it.
+    // is found whole, while U+FFFE or NUL parts it. Which prefixes join the
+    // word is stated per row, so the expectation does not lean on the code
+    // under test.
     void storeKeepsTextStartingWithAByteOrderMark_data()
     {
         QTest::addColumn<QString>("prefix");
-        QTest::newRow("U+FFFE") << QString(QChar(0xFFFE));
-        QTest::newRow("U+FEFF") << QString(QChar(0xFEFF));
-        QTest::newRow("U+FEFF U+FEFF") << QString(u"\uFEFF\uFEFF");
-        QTest::newRow("U+FFFE U+FEFF") << QString(u"\uFFFE\uFEFF");
-        QTest::newRow("U+FEFF U+FFFE") << QString(u"\uFEFF\uFFFE");
-        QTest::newRow("NUL") << QString(QChar(0));
+        QTest::addColumn<bool>("joinsMiddle");
+        QTest::newRow("U+FFFE") << QString(QChar(0xFFFE)) << false;
+        QTest::newRow("U+FEFF") << QString(QChar(0xFEFF)) << true;
+        QTest::newRow("U+FEFF U+FEFF") << QString(u"\uFEFF\uFEFF") << true;
+        QTest::newRow("U+FFFE U+FEFF") << QString(u"\uFFFE\uFEFF") << false;
+        QTest::newRow("U+FEFF U+FFFE") << QString(u"\uFEFF\uFFFE") << false;
+        QTest::newRow("NUL") << QString(QChar(0)) << false;
     }
 
     void storeKeepsTextStartingWithAByteOrderMark()
     {
         QFETCH(QString, prefix);
+        QFETCH(bool, joinsMiddle);
         QTemporaryDir dir;
         const QString path = dir.path() + "/readstr.db";
         Store store;
@@ -2434,8 +2439,7 @@ private slots:
         for (const char *word : {"hello", "grace", "quantum", "body"})
             QVERIFY2(searchTitles(store, word) == QStringList{item.title}, word);
         QCOMPARE(searchTitles(store, prefix + "hello"), QStringList{item.title});
-        QCOMPARE(searchTitles(store, "middle"),
-                 KeywordFilter::withoutInvisibles(prefix).isEmpty() ? QStringList{middle.title} : QStringList{});
+        QCOMPARE(searchTitles(store, "middle"), joinsMiddle ? QStringList{middle.title} : QStringList{});
         QCOMPARE(searchTitles(store, "mid"), QStringList{middle.title});
         // The same item again is found by its guid and changes nothing.
         QCOMPARE(store.saveItems(feed, {item}), 0);
