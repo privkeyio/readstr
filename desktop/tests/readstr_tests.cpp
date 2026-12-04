@@ -10866,7 +10866,7 @@ private slots:
         QCOMPARE(Sanitizer::toRichText("<p>Hi <strong>there</strong>, <em>you</em> <b>and</b> <i>them</i></p>", base),
                  QString("<p>Hi <strong>there</strong>, <em>you</em> <b>and</b> <i>them</i></p>"));
         QCOMPARE(Sanitizer::toRichText("<H2>Title</H2><UL><LI>one<li>two</UL><hr/><br>", base),
-                 QString("<h2>Title</h2><ul><li>one<li>two</li></li></ul><hr><br>"));
+                 QString("<h2>Title</h2><ul><li>one</li><li>two</li></ul><hr><br>"));
         QCOMPARE(Sanitizer::toRichText("<blockquote>q</blockquote><pre><code>a &lt; b</code></pre>", base),
                  QString("<blockquote>q</blockquote><pre><code>a &lt; b</code></pre>"));
         QCOMPARE(Sanitizer::toRichText("<table><tr><th>a</th><td>b</td></tr></table>", base),
@@ -11002,7 +11002,7 @@ private slots:
         QTest::newRow("stray figcaption end") << "<p>a</figcaption>b</p>" << "<p>ab</p>";
         QTest::newRow("stray summary end") << "<p>a</summary>b</p>" << "<p>ab</p>";
         QTest::newRow("figcaption holding a paragraph") << "<figcaption><p>x</figcaption>y"
-                                                        << "<p><em><p>x</p></em></p>y";
+                                                        << "<p><em></em></p><p>x</p>y";
         QTest::newRow("figcaption past the depth")
             << "<p>" + QString("<b>").repeated(Sanitizer::maxDepth - 1) + "<figcaption>c</figcaption>d</p>"
             << "<p>" + QString("<b>").repeated(Sanitizer::maxDepth - 1) + "cd"
@@ -11455,10 +11455,11 @@ private slots:
                  quotes + "<dl><pre>x</pre><dt>term</dt>desc</dl>"
                      + QString("</blockquote>").repeated(Sanitizer::maxIndentDepth));
         // A description inside a table in a description ends nothing
-        // outside its cell, and a term in no list ends nothing.
+        // outside its cell, and a term in no list ends nothing. Qt shows
+        // either outside what may not hold it, and so does the sanitizer.
         QCOMPARE(Sanitizer::toRichText("<dl><dd><table><tr><td>a<dd>b</td><td>c</td></tr></table>", QUrl()),
-                 QString("<dl><dd><table><tr><td>a<dd>b</dd></td><td>c</td></tr></table></dd></dl>"));
-        QCOMPARE(Sanitizer::toRichText("<dt>a<p>b<dt>c</p>d", QUrl()), QString("<dt>a<p>b<dt>c</dt></p>d</dt>"));
+                 QString("<dl><dd><table><tr><td>a</td></tr></table></dd><dd>b</dd>c<br></dl>"));
+        QCOMPARE(Sanitizer::toRichText("<dt>a<p>b<dt>c</p>d", QUrl()), QString("<dt>a<p>b</p></dt><dt>c</dt>d"));
     }
 
     // A start that was not shown is forgotten with what held it, so its end
@@ -11486,6 +11487,282 @@ private slots:
         }
     }
 
+    // Qt does not nest every tag where it is written: a paragraph whose
+    // nearest block is a paragraph, past inline tags and a table or row
+    // outside its cells, becomes the next one, as does a list item right
+    // inside a list item, and a term, description, row, or cell outside what
+    // may hold it goes up to what does. It closes what it passes over, then
+    // drops the end tags written for those, so the text after one joined the
+    // text before: `<p><p></p>cry</p>pto` showed "crypto" where the filter
+    // rules and the search read "cry pto". The sanitizer closes those itself,
+    // and the end tag of one that it closed early is a line break, so the
+    // reader shows the words the rules read; the blocks Qt nests as written
+    // stay nested.
+    void sanitizerClosesWhatQtClosesEarly_data()
+    {
+        QTest::addColumn<QString>("html");
+        QTest::addColumn<QString>("expected");
+        QTest::newRow("paragraph in a paragraph") << "<p><p></p>cry</p>pto" << "<p></p><p></p>cry<br>pto";
+        QTest::newRow("past inline tags") << "<p><b><p>x</p>cry</b></p>pto" << "<p><b></b></p><p>x</p>cry<br>pto";
+        QTest::newRow("after text") << "<p>a<p>b</p>c</p>d" << "<p>a</p><p>b</p>c<br>d";
+        QTest::newRow("end left out") << "<p>a<p>b" << "<p>a</p><p>b</p>";
+        QTest::newRow("past a link") << "<p><a href=\"https://x.example/\"><p>x</p>cry</a></p>pto"
+                                     << "<p><a href=\"https://x.example/\"></a></p><p>x</p>cry<br>pto";
+        QTest::newRow("in a caption") << "<figure><figcaption><p>x</p>cry</figcaption></figure>pto"
+                                      << "<p><em></em></p><p>x</p>cry<br>pto";
+        QTest::newRow("list item in a list item") << "<li><li></li>cry</li>pto" << "<li></li><li></li>cry<br>pto";
+        QTest::newRow("list item end left out") << "<ul><li>a<li>cry</li>pto</ul>"
+                                                << "<ul><li>a</li><li>cry</li>pto</ul>";
+        QTest::newRow("list item in an inline tag") << "<li><b><li>x</li>cry</b></li>pto"
+                                                    << "<li><b><li>x</li>cry</b></li>pto";
+        QTest::newRow("nested list") << "<ul><li>a<ul><li>b</ul>cry</li>pto</ul>"
+                                     << "<ul><li>a<ul><li>b</li></ul>cry</li>pto</ul>";
+        QTest::newRow("term in a list item") << "<li><dt>x</dt>cry</li>pto" << "<li></li><dt>x</dt>cry<br>pto";
+        QTest::newRow("description in a paragraph") << "<p><dd>x</dd>cry</p>pto" << "<p></p><dd>x</dd>cry<br>pto";
+        // Qt holds a term or a description in a list only, never in a term.
+        QTest::newRow("description in a term") << "<dt><dd></dd>cry</dt>pto" << "<dt></dt><dd></dd>cry<br>pto";
+        QTest::newRow("description in a quote in a term")
+            << "<dl><dt><blockquote><dd>a</dd>cry</blockquote>pto</dt>d</dl>e"
+            << "<dl><dt><blockquote></blockquote></dt><dd>a</dd>cry<br>pto<br>d</dl>e";
+        QTest::newRow("term in a paragraph in a list") << "<dl><p><dt>x</dt>cry</p>pto</dl>"
+                                                       << "<dl><p></p><dt>x</dt>cry<br>pto</dl>";
+        QTest::newRow("row in a paragraph") << "<table><p><tr><td>x</td></tr>cry</p>pto</table>"
+                                            << "<table><p></p><tr><td>x</td></tr>cry<br>pto</table>";
+        QTest::newRow("cell in a paragraph") << "<table><tr><p><td>x</td>cry</p></tr>pto</table>"
+                                             << "<table><tr><p></p><td>x</td>cry<br></tr>pto</table>";
+        QTest::newRow("preformatted around a row") << "<table><pre><tr><td>x</td></tr>cry   z</pre>pto</table>"
+                                                   << "<table><pre></pre><tr><td>x</td></tr>cry   z<br>pto</table>";
+        QTest::newRow("paragraph in a row in a paragraph")
+            << "<p>a<table><tr><td>c</td><p>x</p>cry</tr></table>pto</p>"
+            << "<p>a<table><tr><td>c</td></tr></table></p><p>x</p>cry<br>pto<br>";
+        // Once Qt has closed the table, its later rows and cells are lines.
+        QTest::newRow("rows after a table closed early")
+            << "<p><table><tr><p>x</p><td>y</td><tr><td>z</td></tr></table>w</p>"
+            << "<p><table><tr></tr></table></p><p>x</p>y<br>z<br>w<br>";
+        QTest::newRow("paragraph in a cell in a paragraph")
+            << "<p><table><tr><td>a<p>x</p>cry</td></tr></table>pto</p>"
+            << "<p><table><tr><td>a<p>x</p>cry</td></tr></table>pto</p>";
+        QTest::newRow("pre in a paragraph") << "<p><pre>x</pre>cry</p>pto" << "<p><pre>x</pre>cry</p>pto";
+        QTest::newRow("heading in a paragraph") << "<p><h1>x</h1>cry</p>pto" << "<p><h1>x</h1>cry</p>pto";
+        QTest::newRow("quote in a paragraph") << "<p><blockquote>x</blockquote>cry</p>pto"
+                                              << "<p><blockquote>x</blockquote>cry</p>pto";
+        QTest::newRow("list in a paragraph") << "<p><ul><li>x</ul>cry</p>pto" << "<p><ul><li>x</li></ul>cry</p>pto";
+        QTest::newRow("division in a paragraph") << "<p><div>x</div>cry</p>pto" << "<p>x<br>cry</p>pto";
+    }
+
+    void sanitizerClosesWhatQtClosesEarly()
+    {
+        QFETCH(QString, html);
+        QFETCH(QString, expected);
+        const QString sanitized = Sanitizer::toRichText(html, QUrl("https://blog.example.com/"));
+        QCOMPARE(sanitized, expected);
+        QTextDocument document;
+        document.setHtml(sanitized);
+        const QString shown = document.toPlainText().simplified();
+        QCOMPARE(shown, FeedParser::plainText(sanitized, FeedParser::InlineTags::Join).simplified());
+        QCOMPARE(shown, FeedParser::plainText(html).simplified());
+    }
+
+    // Qt starts no block for a list, a table, or a row: what stands in one
+    // outside its items or cells goes on in the block before it, and a table
+    // with no cell Qt drops, so the text on both sides of it is one block.
+    // `cry<ul><b>pto</b></ul>` and `cry<table></table>pto` showed "crypto"
+    // where the filter rules and the search read "cry pto". What would run
+    // on so is put on a line of its own; where Qt starts a block anyway,
+    // nothing is added. A cell outside any row, after Qt closed the table
+    // early, still parts nothing, as before, and the reader shows it so.
+    void sanitizerPartsWhatQtRunsOn_data()
+    {
+        QTest::addColumn<QString>("html");
+        QTest::addColumn<QString>("expected");
+        QTest::newRow("inline tag first in a list") << "cry<ul><b>pto</b></ul>" << "cry<ul><b><br>pto</b></ul>";
+        QTest::newRow("image first in a list") << "cry<ul><img src=\"https://i.example/i.png\" alt=\"pto\"></ul>"
+                                               << "cry<ul><br> <a href=\"https://i.example/i.png\">pto</a> </ul>";
+        QTest::newRow("embed first in a list")
+            << "cry<ol><iframe src=\"https://v.example/e\" title=\"pto\"></iframe></ol>"
+            << "cry<ol><br> <a href=\"https://v.example/e\">pto</a> </ol>";
+        QTest::newRow("link in a list in a list") << "cry<ul><ul><a href=\"https://x.example/\">pto</a></ul></ul>"
+                                                  << "cry<ul><ul><a href=\"https://x.example/\"><br>pto</a></ul></ul>";
+        QTest::newRow("list after a paragraph") << "<p>cry</p><ul><b>pto</b></ul>" << "<p>cry</p><ul><b>pto</b></ul>";
+        QTest::newRow("list item") << "cry<ul><li>pto</li></ul>" << "cry<ul><li>pto</li></ul>";
+        QTest::newRow("table with no cell") << "cry<table></table>pto" << "cry<table></table><br>pto";
+        QTest::newRow("table with an empty row") << "cry<table><tr></tr></table>pto"
+                                                 << "cry<table><tr></tr></table><br>pto";
+        QTest::newRow("link in a table with no cell") << "<table><a href=\"https://x.example/\">cry</a></table>pto"
+                                                      << "<table><a href=\"https://x.example/\">cry</a></table><br>pto";
+        QTest::newRow("caption in a table with no cell") << "<table><figcaption>cry</table>pto"
+                                                         << "<table><p><em>cry</em></p></table><br>pto";
+        QTest::newRow("paragraph in a table with no cell") << "<table><p>cry</p></table>pto"
+                                                           << "<table><p>cry</p></table><br>pto";
+        QTest::newRow("table with no cell in a list item") << "<li>cry<table></table>pto</li>"
+                                                           << "<li>cry<table></table><br>pto</li>";
+        QTest::newRow("table with no cell after a paragraph") << "<p>cry</p><table></table>pto"
+                                                              << "<p>cry</p><table></table>pto";
+        QTest::newRow("table with a cell") << "cry<table><tr><td>pto</td></tr></table>"
+                                           << "cry<table><tr><td>pto</td></tr></table>";
+        QTest::newRow("cell outside a row after a table closed early") << "<table><dd><td>cry</td>pto"
+                                                                       << "<table></table><dd>crypto</dd>";
+        QTest::newRow("header cell outside a row after a table closed early") << "<table><dt><th>cry</th>pto"
+                                                                              << "<table></table><dt>crypto</dt>";
+        QTest::newRow("cell in a row past a stray end")
+            << "<summary><table><summary><tr></td><td>cry</td>pto"
+            << "<p><strong><table></table></strong></p><p><strong>cry<br>pto</strong></p>";
+        // A tag opened inside a row shown flat ends inside it, and the
+        // row's own end still ends it after a stray cell end, so a cell
+        // after either is where it would be in a table Qt had kept open.
+        QTest::newRow("cell after a tag ended in a flat row") << "<table><dt><tr><b></td></b><td>cry</td>pto"
+                                                              << "<table></table><dt><b></b>cry<br>pto</dt>";
+        QTest::newRow("cell after a flat row past a stray end") << "<table><dt><tr></td></tr><td>cry</td>pto"
+                                                                << "<table></table><dt>crypto</dt>";
+    }
+
+    void sanitizerPartsWhatQtRunsOn()
+    {
+        QFETCH(QString, html);
+        QFETCH(QString, expected);
+        const QUrl base("https://blog.example.com/");
+        Sanitizer::Options index;
+        index.imageLabels = false;
+        const QString sanitized = Sanitizer::toRichText(html, base, index);
+        QCOMPARE(sanitized, expected);
+        for (const QString &out : {sanitized, Sanitizer::toRichText(html, base)}) {
+            QTextDocument document;
+            document.setHtml(out);
+            QCOMPARE(document.toPlainText().simplified(),
+                     FeedParser::plainText(out, FeedParser::InlineTags::Join).simplified());
+        }
+    }
+
+    // What follows tags Qt closed early is shown as outside them: a local
+    // image once every open tag was, on a line of its own, an image's label
+    // after the link around it was, as a link of its own, and the end of a
+    // Qt style's span, which ends only what it opened.
+    void sanitizerShowsWhatFollowsTagsClosedEarly()
+    {
+        const QUrl base("https://blog.example.com/");
+        const auto agrees = [](const QString &out) {
+            QTextDocument document;
+            document.setHtml(out);
+            QString shown = document.toPlainText();
+            shown.remove(QChar(0xFFFC));
+            return shown.simplified() == FeedParser::plainText(out, FeedParser::InlineTags::Join).simplified();
+        };
+        const QHash<QString, Sanitizer::LocalImage> local{
+            {"https://t.example/a.png", {QUrl::fromLocalFile("/cache/images/a.jpg"), 64}}};
+        Sanitizer::Options images;
+        images.images.local = &local;
+        const QString image = "<p><p>x</p><img src=https://t.example/a.png>cry</p>pto";
+        const QString shown = Sanitizer::toRichText(image, base, images);
+        QCOMPARE(shown, QString("<p></p><p>x</p><p><img src=\"file:///cache/images/a.jpg\" width=\"64\""
+                                " style=\"max-width: 100%\"></p>cry<br>pto"));
+        QVERIFY2(agrees(shown), qPrintable(shown));
+
+        const QString label = Sanitizer::toRichText(
+            "<p><a href=\"https://x.example/\"><p>x</p><img src=\"https://i.example/i.png\" alt=\"cry\"> pto</a></p>",
+            base);
+        QCOMPARE(label, QString("<p><a href=\"https://x.example/\"></a></p><p>x</p>"
+                                "<a href=\"https://i.example/i.png\">[image: cry]</a> pto<br>"));
+        QVERIFY2(agrees(label), qPrintable(label));
+
+        Sanitizer::Options qt;
+        qt.qtStyles = true;
+        for (const QString &html : {QString("<p><span style=\" font-weight:700;\"><p>x</p>cry</span></p>pto"),
+                                    QString("<p><span style=\" font-weight:700;\"><p>x</span>cry</p>pto")}) {
+            const QString styled = Sanitizer::toRichText(html, QUrl(), qt);
+            QCOMPARE(styled, QString("<p><strong></strong></p><p>x</p>cry<br>pto"));
+            QVERIFY2(agrees(styled), qPrintable(styled));
+        }
+    }
+
+    // Short random runs of the kept tags, the blocks Qt does not get, and
+    // words, each word its own: the reader never runs two of them together
+    // that the filter rules and the search read apart, and the output stays
+    // well-formed. This guards against Qt's parser nesting otherwise than
+    // the sanitizer expects; the seed is fixed, so a failure is a fixed
+    // input to look at.
+    void sanitizerReaderJoinsNoWordsTheIndexParts()
+    {
+        static const QStringList blocks{"p",  "h1",         "h2", "ul",  "ol",    "li",   "blockquote",
+                                        "pre", "table",     "tr", "td",  "th",    "dl",   "dt",
+                                        "dd", "div",        "figcaption", "summary", "section"};
+        static const QStringList inlines{"b", "i", "em", "strong", "code", "s", "sup", "sub", "a", "span"};
+        static const QSet<QString> voids{"br", "hr", "img"};
+        static const QSet<QString> allowed{"p",  "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li",
+                                           "blockquote", "pre", "code", "em", "i", "strong", "b", "s", "sup", "sub",
+                                           "a",  "table", "tr", "td", "th", "dl", "dt", "dd"};
+        static const QRegularExpression wordPattern("w\\d+");
+        static const QRegularExpression tagPattern("<(/?)([a-z0-9]+)[^>]*>");
+        static const QRegularExpression blanks("\\s+");
+        QRandomGenerator random(20261204);
+        const auto pick = [&random](int n) { return int(random.bounded(n)); };
+        // The words in each run of non-blanks of `text`, in order.
+        const auto runs = [](const QString &text) {
+            QList<QStringList> found;
+            for (const QString &run : text.split(blanks, Qt::SkipEmptyParts)) {
+                QStringList words;
+                for (const auto &match : wordPattern.globalMatch(run))
+                    words << match.captured();
+                if (!words.isEmpty())
+                    found << words;
+            }
+            return found;
+        };
+        Sanitizer::Options index;
+        index.imageLabels = false;
+        const QUrl base("https://blog.example.com/");
+        for (int round = 0; round < 5000; ++round) {
+            QString html;
+            QStringList open;
+            int word = 0;
+            const int length = 1 + pick(16);
+            for (int k = 0; k < length; ++k) {
+                const int kind = pick(10);
+                if (kind < 3) {
+                    html += QString("w%1").arg(word++) + (pick(3) == 0 ? " " : "");
+                } else if (kind < 7) {
+                    const QString name = pick(3) == 0 ? inlines.at(pick(inlines.size())) : blocks.at(pick(blocks.size()));
+                    html += name == "a" ? QString("<a href=\"https://x.example/\">") : "<" + name + ">";
+                    open << name;
+                } else if (kind == 7) {
+                    html += pick(2) ? QString("<img src=\"https://i.example/i.png\" alt=\"w%1\">").arg(word++)
+                                    : QString(pick(2) ? "<br>" : "<hr>");
+                } else if (!open.isEmpty()) {
+                    html += "</" + open.takeAt(pick(3) ? open.size() - 1 : pick(open.size())) + ">";
+                } else {
+                    html += "</" + blocks.at(pick(blocks.size())) + ">";
+                }
+            }
+            const QString out = Sanitizer::toRichText(html, base, index);
+            QStringList stack;
+            for (const auto &match : tagPattern.globalMatch(out)) {
+                const QString name = match.captured(2);
+                QVERIFY2(allowed.contains(name) || voids.contains(name), qPrintable(html + " -> " + out));
+                if (voids.contains(name))
+                    continue;
+                if (match.captured(1).isEmpty()) {
+                    stack << name;
+                } else {
+                    QVERIFY2(!stack.isEmpty() && stack.takeLast() == name, qPrintable(html + " -> " + out));
+                }
+            }
+            QVERIFY2(stack.isEmpty(), qPrintable(html + " -> " + out));
+            // Words the index parts are in different runs of it; the reader
+            // may hide one (text in a table outside its cells) or part more,
+            // but never has two of them in one run.
+            QHash<QString, int> runOf;
+            const QList<QStringList> indexed = runs(FeedParser::plainText(out, FeedParser::InlineTags::Join));
+            for (int k = 0; k < indexed.size(); ++k)
+                for (const QString &each : indexed.at(k))
+                    runOf.insert(each, k);
+            QTextDocument document;
+            document.setHtml(out);
+            for (const QStringList &shown : runs(document.toPlainText()))
+                for (int k = 1; k < shown.size(); ++k)
+                    QVERIFY2(runOf.value(shown.at(k - 1), -1) == runOf.value(shown.at(k), -2),
+                             qPrintable(html + " -> " + out));
+        }
+    }
+
     void sanitizerStaysFastOnHostileInput_data()
     {
         QTest::addColumn<QString>("html");
@@ -11503,6 +11780,11 @@ private slots:
         QTest::newRow("entities") << QString("&#x61;&amp;").repeated(n / 11);
         QTest::newRow("lt") << QString("<").repeated(n);
         QTest::newRow("oversized") << QString("<p>x</p>").repeated(n);
+        // Every open tag closed early, which each later tag looks past.
+        QTest::newRow("closed early") << QString("<p>").repeated(Sanitizer::maxDepth - 1) + "</p>"
+                                             + QString("<b></b>").repeated((n - 256) / 7);
+        QTest::newRow("closed early again") << "<p>" + QString("<b>").repeated(Sanitizer::maxDepth - 2)
+                                                   + QString("<p>x</p>").repeated((n - 256) / 8);
     }
 
     void sanitizerStaysFastOnHostileInput()
@@ -17055,6 +17337,60 @@ private slots:
         QCOMPARE(titles(filter), all);
         filter.excludeWords = {"cry pto"};
         QCOMPARE(titles(filter), (QStringList{"Text fff9", "Whole", QString(u"cry\uFFF9pto fff9")}));
+    }
+
+    // A feed that hides a word in blocks Qt does not nest as written, as
+    // `<p><p></p>cry</p>pto`, has the reader show the two words the rules,
+    // the search, and saved views read: a rule for "crypto" passes the
+    // article by, as does the search for it, while a rule for the second
+    // half finds it. The index of such an article stays as it was, so no
+    // stored one needs reading again, but where the sanitized article
+    // reaches the 1 MiB output cap: the end tags and line breaks added move
+    // where that cuts it.
+    void nestedBlocksSplitWordsAsTheReaderShows()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        using KeywordFilter::Target;
+        using KeywordFilter::Type;
+        const QList<std::pair<QByteArray, QByteArray>> nestings{
+            {"&lt;p&gt;&lt;p&gt;&lt;/p&gt;cry&lt;/p&gt;pto", "p"},
+            {"&lt;li&gt;&lt;li&gt;&lt;/li&gt;cry&lt;/li&gt;pto", "li"}};
+        QByteArray xml = "<rss><channel>";
+        for (const auto &[html, name] : nestings)
+            xml += "<item><guid>" + name + "</guid><title>Text " + name + "</title><description>" + html
+                   + "</description></item>";
+        xml += "<item><guid>whole</guid><title>Whole</title><description>crypto</description></item>"
+               "</channel></rss>";
+        const auto parsed = FeedParser::parse(xml, QUrl("https://a.example.com/feed"));
+        QVERIFY(parsed && parsed->items.size() == 3);
+        for (int i = 0; i < nestings.size(); ++i) {
+            QTextDocument document;
+            document.setHtml(Sanitizer::toRichText(parsed->items.at(i).content, QUrl("https://a.example.com/")));
+            QCOMPARE(document.toPlainText().simplified(), QString("cry pto"));
+        }
+        const qint64 feed = store.addFeed("https://a.example.com/feed", "A");
+        QCOMPARE(store.saveItems(feed, parsed->items), 3);
+        const QString flags = "SELECT filter_flags FROM items WHERE guid = '%1'";
+        for (const Type type : {Type::Contains, Type::Word}) {
+            QVERIFY(store.setFilterRules(
+                {filterRule("crypto", Target::Any, type, KeywordFilter::Action::Highlight),
+                 filterRule("pto", Target::Any, Type::Word, KeywordFilter::Action::MarkRead)}));
+            QCOMPARE(rawCount(path, flags.arg("whole")), 2);
+            for (const auto &[html, name] : nestings)
+                QVERIFY2(rawCount(path, flags.arg(QString(name))) == 4, name.constData());
+        }
+        QCOMPARE(searchTitles(store, "crypto"), QStringList{"Whole"});
+        QStringList found = searchTitles(store, "cry pto");
+        found.sort();
+        QCOMPARE(found, (QStringList{"Text li", "Text p"}));
+        ArticleFilter filter;
+        filter.excludeWords = {"crypto"};
+        QStringList listed = titlesOf(store.articles(filter));
+        listed.sort();
+        QCOMPARE(listed, (QStringList{"Text li", "Text p"}));
     }
 
     // A slot released on another thread is given back on the Fetcher's.
