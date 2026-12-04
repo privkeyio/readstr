@@ -92,15 +92,18 @@ std::optional<Enum> fromName(const QString &name, std::initializer_list<std::pai
 
 // One field of an article, made, normalized, and encoded only when a rule
 // first reads it, and then once for all the rules. It is read without its
-// soft hyphens, as the search and saved views read it, so a rule finds
-// "cryp&shy;to" where the reader shows "crypto"; a regular expression too.
+// invisible characters, as the search and saved views read it, so a rule
+// finds "cryp&shy;to" and "cry&#8203;pto" where the reader shows "crypto"; a
+// regular expression too. withoutInvisibles() replaces lone surrogates
+// first, so dropping a character between two of them cannot join them into
+// one.
 class Subject {
 public:
     explicit Subject(std::function<QString()> make) : m_make(std::move(make)) {}
 
     const QString &text() {
         if (!m_made) {
-            m_text = withoutSoftHyphens(wellFormed(m_make()));
+            m_text = withoutInvisibles(m_make());
             m_made = true;
         }
         return m_text;
@@ -131,8 +134,64 @@ private:
 };
 }
 
-QString withoutSoftHyphens(QString text) {
-    text.remove(QChar(0x00AD));
+bool isInvisible(char32_t point) {
+    if (point < 0x00AD)
+        return false;
+    return point == 0x00AD || point == 0x034F || point == 0x061C || point == 0x17B4 || point == 0x17B5
+           || (point >= 0x180B && point <= 0x180F) || (point >= 0x200B && point <= 0x200F)
+           || (point >= 0x202A && point <= 0x202E) || (point >= 0x2060 && point <= 0x206F)
+           || (point >= 0xFE00 && point <= 0xFE0F) || point == 0xFEFF || (point >= 0xFFF0 && point <= 0xFFF8)
+           || (point >= 0x1BCA0 && point <= 0x1BCA3) || (point >= 0x1D173 && point <= 0x1D17A)
+           || (point >= 0xE0000 && point <= 0xE0FFF);
+}
+
+QString withoutInvisibles(QString text) {
+    // Joiners, non-joiners, and variation selectors also choose how emoji
+    // and Persian or Indic letters are drawn, but they go from the text and
+    // from what is looked for in it alike (a rule's word, a search, a view's
+    // word), and never from what is shown or stored. That is a trade-off,
+    // made on purpose: the zero-width non-joiner inside a Persian word, and
+    // the zero-width space that Thai, Lao, Khmer, and Burmese text uses
+    // between words, go too, so the two halves read as one word to the
+    // search and to a Word rule, while a Contains rule and a saved view's
+    // words, which look for a substring, still find either half. Persian
+    // written without the non-joiner then matches Persian written with it.
+    // Reading a zero-width space as a break instead would let a feed write
+    // "cry&#8203;pto" to keep an article from a rule for "crypto", the
+    // evasion this closes; and the search's tokenizer (unicode61) does not
+    // part Thai into words anyway, and the search already joined the words
+    // of an article's text at each U+200B before this (searchBody() in
+    // store.cpp). Text without any is returned as it came, still sharing
+    // its data.
+    //
+    // Lone surrogates are made U+FFFD first (wellFormed()), as SQLite stores
+    // them: dropping a character between a lone high and a lone low half
+    // would otherwise join them into a character no one wrote, which can
+    // itself be one of these (U+DB40, U+200B, U+DC41 would become the tag
+    // U+E0041), so the result would not be free of them.
+    text = wellFormed(text);
+    const qsizetype size = text.size();
+    const QChar *read = text.constData();
+    QChar *write = nullptr;
+    qsizetype kept = 0;
+    for (qsizetype i = 0; i < size;) {
+        const bool pair = read[i].isHighSurrogate() && i + 1 < size && read[i + 1].isLowSurrogate();
+        const char32_t point = pair ? QChar::surrogateToUcs4(read[i], read[i + 1]) : read[i].unicode();
+        const qsizetype width = pair ? 2 : 1;
+        if (isInvisible(point)) {
+            if (!write) {
+                write = text.data();
+                read = write;
+                kept = i;
+            }
+        } else if (write) {
+            for (qsizetype unit = 0; unit < width; ++unit)
+                write[kept++] = read[i + unit];
+        }
+        i += width;
+    }
+    if (write)
+        text.truncate(kept);
     return text;
 }
 
@@ -156,18 +215,24 @@ QString wellFormed(const QString &text) {
 }
 
 Problem check(Type type, const QString &pattern, QString *detail) {
-    // A rule of soft hyphens only would be skipped (Rules), and a regular
-    // expression with one, matched against text without any, would miss what
-    // it was written for, so neither is written; saved ones stay as they are
-    // (checkSaved()). A soft hyphen anywhere in a regular expression is
-    // refused, even one made optional: the text never holds one, so at best
-    // it is a character the pattern does without.
+    // A rule of invisible characters only would be skipped (Rules), and a
+    // regular expression with one, matched against text without any, would
+    // miss what it was written for, so neither is written; saved ones stay
+    // as they are (checkSaved()). An invisible character anywhere in a
+    // regular expression is refused, even one made optional: the text never
+    // holds one, so at best it is a character the pattern does without. Only
+    // a character written as itself is refused. One written as an escape
+    // (\x{200B}, or a range such as [\x{2060}-\x{206F}]) is accepted, though
+    // the invisible characters it names can never match either: whether an
+    // escape asks for an invisible character, or only allows one among
+    // others the user meant, cannot be told without evaluating the pattern.
     const Problem saved = checkSaved(type, pattern, detail);
     if (saved != Problem::None)
         return saved;
+    const QString visible = withoutInvisibles(pattern);
     if (type == Type::Regex)
-        return pattern.contains(QChar(0x00AD)) ? Problem::SoftHyphen : Problem::None;
-    return withoutSoftHyphens(pattern).isEmpty() ? Problem::Empty : Problem::None;
+        return visible.size() != pattern.size() ? Problem::Invisible : Problem::None;
+    return visible.isEmpty() ? Problem::Empty : Problem::None;
 }
 
 Problem checkSaved(Type type, const QString &pattern, QString *detail) {
@@ -270,16 +335,16 @@ std::optional<Rule> fromJson(const QJsonObject &object, QString *problem) {
         return refuse(QStringLiteral("unknown match type"));
     if (!action)
         return refuse(QStringLiteral("unknown action"));
-    // A pattern saved before check() refused soft hyphens in it is loaded as
-    // it was written, rather than dropped (checkSaved()); a new one is held
-    // to check() where the user writes it.
+    // A pattern saved before check() refused invisible characters in it is
+    // loaded as it was written, rather than dropped (checkSaved()); a new
+    // one is held to check() where the user writes it.
     switch (checkSaved(*type, rule.pattern)) {
     case Problem::None: break;
     case Problem::Empty: return refuse(QStringLiteral("no pattern"));
     case Problem::TooLong: return refuse(QStringLiteral("a pattern longer than %1 characters").arg(maxPatternLength));
     case Problem::Invalid:
     case Problem::Unsupported:
-    case Problem::SoftHyphen: return refuse(QStringLiteral("a regular expression that cannot be used"));
+    case Problem::Invisible: return refuse(QStringLiteral("a regular expression that cannot be used"));
     }
     // Absent, each has its default; anything but true or false could be
     // read as a broader rule than the one written.
@@ -325,15 +390,15 @@ Rules::Rules(const QList<Rule> &rules) {
         // The pattern reads as the text does, with any lone surrogate in it
         // replaced, so that it can still match what it was written for.
         compiled.rule.pattern = wellFormed(rule.pattern);
-        // A word or phrase loses its soft hyphens as the text does, so one
-        // written "cryp&shy;to" matches "crypto". One of soft hyphens only is
-        // no text to look for, and would otherwise match every article. A
-        // regular expression is left as written: dropping a character from it
-        // can change what the rest means (the "+" after it, a class or an
-        // escape it is in), so it is matched as the user wrote it, against
-        // text that holds no soft hyphen.
+        // A word or phrase loses its invisible characters as the text does,
+        // so one written "cryp&shy;to" matches "crypto". One of invisible
+        // characters only is no text to look for, and would otherwise match
+        // every article. A regular expression is left as written: dropping a
+        // character from it can change what the rest means (the "+" after
+        // it, a class or an escape it is in), so it is matched as the user
+        // wrote it, against text that holds no invisible character.
         if (rule.type != Type::Regex) {
-            compiled.rule.pattern = withoutSoftHyphens(compiled.rule.pattern);
+            compiled.rule.pattern = withoutInvisibles(compiled.rule.pattern);
             if (compiled.rule.pattern.isEmpty())
                 continue;
         }

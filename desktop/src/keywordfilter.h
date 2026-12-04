@@ -56,21 +56,21 @@ constexpr int maxRegexSubject = 64 * 1024;
 // Why a pattern cannot be used: a regular expression RE2 cannot compile is
 // Invalid, or Unsupported when it uses a lookaround or a backreference,
 // which RE2 never has because they are what lets a pattern backtrack
-// without end. A word or phrase made of soft hyphens only is Empty, as it
-// is matched without them (withoutSoftHyphens()). A regular expression with
-// a soft hyphen in it is SoftHyphen: it is matched as written, against text
-// that never holds one.
-enum class Problem { None, Empty, TooLong, Invalid, Unsupported, SoftHyphen };
+// without end. A word or phrase made of invisible characters only is Empty,
+// as it is matched without them (withoutInvisibles()). A regular expression
+// with an invisible character in it is Invisible: it is matched as written,
+// against text that never holds one.
+enum class Problem { None, Empty, TooLong, Invalid, Unsupported, Invisible };
 // Whether a pattern can be written now. `detail` gets RE2's reason for an
 // Invalid pattern.
 Problem check(Type type, const QString &pattern, QString *detail = nullptr);
-// Whether a saved pattern can still be kept: check() without its soft hyphen
-// refusals, which came after rules holding one could be saved. Such a rule
-// is loaded and saved back as the user wrote it rather than dropped, so it
-// stays in the list for them to see and edit; the rules skip one made of
-// soft hyphens only, and a regular expression with one matches only where
-// the soft hyphen in it is optional. fromJson(), Rules, and saving a whole
-// list read rules this way.
+// Whether a saved pattern can still be kept: check() without its refusals of
+// invisible characters, which came after rules holding one could be saved.
+// Such a rule is loaded and saved back as the user wrote it rather than
+// dropped, so it stays in the list for them to see and edit; the rules skip
+// one made of invisible characters only, and a regular expression with one
+// matches only where the character in it is optional. fromJson(), Rules,
+// and saving a whole list read rules this way.
 Problem checkSaved(Type type, const QString &pattern, QString *detail = nullptr);
 
 QString targetName(Target target);
@@ -97,14 +97,27 @@ QString flagsKey(const QList<Rule> &rules);
 // U+FFFD, as SQLite stores it, so an article reads the same to the rules
 // when it arrives and when it is read back from the library.
 QString wellFormed(const QString &text);
-// Text as it is matched against what a reader types: without soft hyphens
-// (U+00AD, `&shy;`), which mark only where a word may break, so the reader
-// shows "co&shy;operate" as "cooperate". The search index's tokenizer would
-// part the word there, and neither a saved view's words nor a filter rule's
-// pattern would be found across one, so both sides of each comparison, the
-// text and what is looked for, lose them. Displayed text keeps them, as Qt
-// draws one only at a line break.
-QString withoutSoftHyphens(QString text);
+// Whether `point` is one of the invisible characters withoutInvisibles()
+// drops: Unicode's Default_Ignorable_Code_Point, the characters a reader
+// draws as nothing (soft hyphens, zero-width spaces and joiners, the word
+// joiner, byte order marks, bidirectional and other format controls,
+// variation selectors, tag characters, and the code points Unicode keeps
+// for more of them), but for the four Hangul fillers (U+115F, U+1160,
+// U+3164, U+FFA0), which Qt draws as a blank as wide as a syllable, so a
+// reader sees the gap one leaves between two words.
+bool isInvisible(char32_t point);
+// Text as it is matched against what a reader types: without the invisible
+// characters (isInvisible()), so the reader shows "co&shy;operate" as
+// "cooperate", and "cry&#8203;pto" as "crypto". The search index's tokenizer
+// would part the word at one, and neither a saved view's words nor a filter
+// rule's pattern would be found across one, so a feed could keep an article
+// from every rule while it reads the same as one they catch. Both sides of
+// each comparison, the text and what is looked for, lose them. A surrogate
+// pair is dropped whole or kept whole, never halved, and a lone surrogate is
+// made U+FFFD first (wellFormed()), so two lone halves never join into a
+// character no one wrote; the result holds none of these characters, and
+// dropping them again changes nothing. Displayed and stored text keeps them.
+QString withoutInvisibles(QString text);
 
 // What the rules make of one article. A hide wins over everything and ends
 // the evaluation; mark-read and highlight add up.
@@ -129,7 +142,8 @@ public:
     bool needsContent() const { return m_needsContent; }
     // A rule for "any" matches when the title, the text, or the author
     // does, each read on its own. `content` is the article's plain text.
-    // Each field is read without its soft hyphens (withoutSoftHyphens()).
+    // Each field is read without its invisible characters
+    // (withoutInvisibles()).
     Outcome evaluate(const QString &title, const QString &content, const QString &author) const;
     // The same, with the text made by `content` only once a rule reaches
     // it, and at most once.
