@@ -329,6 +329,11 @@ const QList<QStringList> migrations = {
         // stored titles, summaries, and authors kept as written
         // (decodeStoredLatin1Entities()), then indexes every article again.
     },
+    {
+        // No change to the schema: migrate() works out again the filter
+        // flags of the articles whose matching ignoring soft hyphens can
+        // change (refilterSoftHyphenatedItems()).
+    },
 };
 
 // Whether any feed or category is marked as changed here and not published
@@ -359,6 +364,11 @@ constexpr int searchSoftHyphenReindexVersion = 14;
 // the words it decoded are found.
 constexpr int latin1EntityRedecodeVersion = 15;
 
+// The migration after which migrate() works out again the filter flags that
+// were worked out while the rules still read soft hyphens
+// (Store::refilterSoftHyphenatedItems()).
+constexpr int filterSoftHyphenVersion = 16;
+
 // Whether migrate() indexes every article after the migration to `version`.
 // The index is filled with INSERT OR REPLACE, so filling it again over what
 // it holds leaves one row per article.
@@ -367,16 +377,9 @@ bool reindexesSearch(int version) {
            || version == latin1EntityRedecodeVersion;
 }
 
-// Text as it is matched against what a reader types: without soft hyphens
-// (U+00AD, `&shy;`), which mark only where a word may break, so the reader
-// shows "co&shy;operate" as "cooperate". The index's tokenizer would part
-// the word there, and a saved view's words would not be found across one,
-// so both sides of each comparison, the text and the words looked for, lose
-// them. Displayed text keeps them, as Qt draws one only at a line break.
-QString withoutSoftHyphens(QString text) {
-    text.remove(QChar(0x00AD));
-    return text;
-}
+// The search, saved views' words, and the filter rules all read text without
+// its soft hyphens, in the one way KeywordFilter has it.
+using KeywordFilter::withoutSoftHyphens;
 
 // Title, author, and body, as bm25() weighs a match in each.
 const char searchScore[] = "bm25(items_fts, 10.0, 5.0, 1.0)";
@@ -910,6 +913,11 @@ bool Store::migrate() {
             rollback();
             return fail(QStringLiteral("migration %1 failed: %2").arg(version + 1).arg(message));
         }
+        if (version + 1 == filterSoftHyphenVersion && !refilterSoftHyphenatedItems()) {
+            const QString message = m_error;
+            rollback();
+            return fail(QStringLiteral("migration %1 failed: %2").arg(version + 1).arg(message));
+        }
         if (!indexed && reindexesSearch(version + 1))
             indexed = version + 1;
     }
@@ -1156,6 +1164,82 @@ bool Store::decodeStoredLatin1Entities() {
     // of the articles whose text changed, worked out above, are the only
     // ones the decoding moves; a pass still owed for rules saved earlier
     // runs when it would have.
+    return true;
+}
+
+bool Store::refilterSoftHyphenatedItems() {
+    // A readstr older than migration 16 matched the filter rules against
+    // text that still held its soft hyphens, so a rule hiding "crypto" let
+    // "cryp&shy;to" through, and its stored flags say so. They are worked
+    // out again here, in the migration's transaction, so a library migrated
+    // by a headless refresh lists what the window would with no window
+    // started. filter_state.applied is left as it is: the rules are the
+    // same, and the flags this writes are the ones a pass for them would.
+    // Changing KeywordFilter::flagsKey() instead would make the window go
+    // over every article once, and a headless command never.
+    //
+    // Only an article whose text holds a soft hyphen can read differently
+    // now, unless a rule's own pattern holds one: a word or phrase then
+    // loses it and can match any article, and a regular expression, kept as
+    // written, can no longer match one. So with such a rule every article is
+    // read, as a pass over the library would; otherwise only those whose
+    // title, summary, or author holds one, or whose content holds one or
+    // could write one as an entity (&shy;, &#173;, &#xAD;, in any case or
+    // with leading zeros). That test is loose, as reading too many only
+    // costs time. Finding them reads every article's text once, in SQL; the
+    // filterBody() of each one found, which runs it through the sanitizer
+    // when a rule reads the text, is what a pass costs per article. Like that
+    // pass, this writes only the flags and never the read state: a mark-read
+    // rule marks an article read only as it arrives.
+    const auto rules = filterRules();
+    if (!rules)
+        return false;
+    const KeywordFilter::Rules compiled(*rules);
+    const bool everyItem = std::any_of(rules->begin(), rules->end(), [](const KeywordFilter::Rule &rule) {
+        return rule.enabled && rule.pattern.contains(QChar(0x00AD));
+    });
+    // With no rule to apply now, an older readstr applied none either, and
+    // the flags are as a pass leaves them, unless a rule it did apply is now
+    // skipped for being soft hyphens only. Every article is then read below,
+    // and the flags that rule set are cleared, as no rule matches.
+    if (compiled.isEmpty() && !everyItem)
+        return true;
+    const QString softHyphenated = QStringLiteral(" WHERE instr(title, char(173)) OR instr(author, char(173))"
+                                                  " OR instr(summary, char(173)) OR instr(content, char(173))"
+                                                  " OR content LIKE '%&shy%' OR content LIKE '%&#%173%'"
+                                                  " OR content LIKE '%&#x%ad%'");
+    StoreQuery read(m_db);
+    read.setForwardOnly(true);
+    if (!read.exec(QStringLiteral("SELECT id, filter_flags, title, author, summary, content, address, url"
+                                  " FROM items%1")
+                       .arg(everyItem ? QString() : softHyphenated)))
+        return fail(read.lastError().text());
+    QList<std::pair<qint64, int>> changes;
+    while (read.next()) {
+        const int flags = compiled
+                              .evaluateLazily(read.value(2).toString(),
+                                              [&read] {
+                                                  return filterBody(read.value(4).toString(),
+                                                                    read.value(5).toString(),
+                                                                    read.value(6).toString(),
+                                                                    read.value(7).toString());
+                                              },
+                                              read.value(3).toString())
+                              .flags();
+        if (flags != read.value(1).toInt())
+            changes.append({read.value(0).toLongLong(), flags});
+    }
+    if (read.lastError().isValid())
+        return fail(read.lastError().text());
+    read.finish();
+    StoreQuery update(m_db);
+    update.prepare(QStringLiteral("UPDATE items SET filter_flags = ? WHERE id = ?"));
+    for (const auto &[id, flags] : std::as_const(changes)) {
+        update.addBindValue(flags);
+        update.addBindValue(id);
+        if (!update.exec())
+            return fail(update.lastError().text());
+    }
     return true;
 }
 
@@ -3788,8 +3872,11 @@ bool Store::setFilterRules(const QList<KeywordFilter::Rule> &rules, const std::f
         *saved = false;
     if (rules.size() > KeywordFilter::maxRules)
         return fail(QStringLiteral("more than %1 filter rules").arg(KeywordFilter::maxRules));
+    // As saved rules are read (KeywordFilter::checkSaved()), so a list that
+    // still holds one saved before soft hyphens were refused in a pattern can
+    // be saved again when another rule in it changes.
     for (const KeywordFilter::Rule &rule : rules)
-        if (KeywordFilter::check(rule.type, rule.pattern) != KeywordFilter::Problem::None || rule.id.isEmpty())
+        if (KeywordFilter::checkSaved(rule.type, rule.pattern) != KeywordFilter::Problem::None || rule.id.isEmpty())
             return fail(QStringLiteral("not a valid filter rule: %1").arg(rule.pattern));
     const QString key = KeywordFilter::flagsKey(rules);
     const bool kept = transaction([&] {

@@ -56,10 +56,22 @@ constexpr int maxRegexSubject = 64 * 1024;
 // Why a pattern cannot be used: a regular expression RE2 cannot compile is
 // Invalid, or Unsupported when it uses a lookaround or a backreference,
 // which RE2 never has because they are what lets a pattern backtrack
-// without end.
-enum class Problem { None, Empty, TooLong, Invalid, Unsupported };
-// `detail` gets RE2's reason for an Invalid pattern.
+// without end. A word or phrase made of soft hyphens only is Empty, as it
+// is matched without them (withoutSoftHyphens()). A regular expression with
+// a soft hyphen in it is SoftHyphen: it is matched as written, against text
+// that never holds one.
+enum class Problem { None, Empty, TooLong, Invalid, Unsupported, SoftHyphen };
+// Whether a pattern can be written now. `detail` gets RE2's reason for an
+// Invalid pattern.
 Problem check(Type type, const QString &pattern, QString *detail = nullptr);
+// Whether a saved pattern can still be kept: check() without its soft hyphen
+// refusals, which came after rules holding one could be saved. Such a rule
+// is loaded and saved back as the user wrote it rather than dropped, so it
+// stays in the list for them to see and edit; the rules skip one made of
+// soft hyphens only, and a regular expression with one matches only where
+// the soft hyphen in it is optional. fromJson(), Rules, and saving a whole
+// list read rules this way.
+Problem checkSaved(Type type, const QString &pattern, QString *detail = nullptr);
 
 QString targetName(Target target);
 QString typeName(Type type);
@@ -72,7 +84,7 @@ QJsonObject toJson(const Rule &rule, int order);
 // The rule `object` describes, or null with the reason in `problem` when it
 // is not one this version would save: no pattern, one past
 // maxPatternLength (cutting it would change what a regular expression
-// matches), one check() refuses, an unknown target, type, or action
+// matches), one checkSaved() refuses, an unknown target, type, or action
 // (guessing one could hide what the user never asked to hide), or an
 // "enabled" or "caseSensitive" that is there but not a boolean.
 std::optional<Rule> fromJson(const QJsonObject &object, QString *problem = nullptr);
@@ -85,6 +97,14 @@ QString flagsKey(const QList<Rule> &rules);
 // U+FFFD, as SQLite stores it, so an article reads the same to the rules
 // when it arrives and when it is read back from the library.
 QString wellFormed(const QString &text);
+// Text as it is matched against what a reader types: without soft hyphens
+// (U+00AD, `&shy;`), which mark only where a word may break, so the reader
+// shows "co&shy;operate" as "cooperate". The search index's tokenizer would
+// part the word there, and neither a saved view's words nor a filter rule's
+// pattern would be found across one, so both sides of each comparison, the
+// text and what is looked for, lose them. Displayed text keeps them, as Qt
+// draws one only at a line break.
+QString withoutSoftHyphens(QString text);
 
 // What the rules make of one article. A hide wins over everything and ends
 // the evaluation; mark-read and highlight add up.
@@ -109,6 +129,7 @@ public:
     bool needsContent() const { return m_needsContent; }
     // A rule for "any" matches when the title, the text, or the author
     // does, each read on its own. `content` is the article's plain text.
+    // Each field is read without its soft hyphens (withoutSoftHyphens()).
     Outcome evaluate(const QString &title, const QString &content, const QString &author) const;
     // The same, with the text made by `content` only once a rule reaches
     // it, and at most once.

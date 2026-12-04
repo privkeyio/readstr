@@ -91,14 +91,16 @@ std::optional<Enum> fromName(const QString &name, std::initializer_list<std::pai
 }
 
 // One field of an article, made, normalized, and encoded only when a rule
-// first reads it, and then once for all the rules.
+// first reads it, and then once for all the rules. It is read without its
+// soft hyphens, as the search and saved views read it, so a rule finds
+// "cryp&shy;to" where the reader shows "crypto"; a regular expression too.
 class Subject {
 public:
     explicit Subject(std::function<QString()> make) : m_make(std::move(make)) {}
 
     const QString &text() {
         if (!m_made) {
-            m_text = wellFormed(m_make());
+            m_text = withoutSoftHyphens(wellFormed(m_make()));
             m_made = true;
         }
         return m_text;
@@ -129,6 +131,11 @@ private:
 };
 }
 
+QString withoutSoftHyphens(QString text) {
+    text.remove(QChar(0x00AD));
+    return text;
+}
+
 QString wellFormed(const QString &text) {
     QString result;
     const qsizetype size = text.size();
@@ -149,6 +156,21 @@ QString wellFormed(const QString &text) {
 }
 
 Problem check(Type type, const QString &pattern, QString *detail) {
+    // A rule of soft hyphens only would be skipped (Rules), and a regular
+    // expression with one, matched against text without any, would miss what
+    // it was written for, so neither is written; saved ones stay as they are
+    // (checkSaved()). A soft hyphen anywhere in a regular expression is
+    // refused, even one made optional: the text never holds one, so at best
+    // it is a character the pattern does without.
+    const Problem saved = checkSaved(type, pattern, detail);
+    if (saved != Problem::None)
+        return saved;
+    if (type == Type::Regex)
+        return pattern.contains(QChar(0x00AD)) ? Problem::SoftHyphen : Problem::None;
+    return withoutSoftHyphens(pattern).isEmpty() ? Problem::Empty : Problem::None;
+}
+
+Problem checkSaved(Type type, const QString &pattern, QString *detail) {
     if (pattern.isEmpty())
         return Problem::Empty;
     if (pattern.size() > maxPatternLength)
@@ -248,12 +270,16 @@ std::optional<Rule> fromJson(const QJsonObject &object, QString *problem) {
         return refuse(QStringLiteral("unknown match type"));
     if (!action)
         return refuse(QStringLiteral("unknown action"));
-    switch (check(*type, rule.pattern)) {
+    // A pattern saved before check() refused soft hyphens in it is loaded as
+    // it was written, rather than dropped (checkSaved()); a new one is held
+    // to check() where the user writes it.
+    switch (checkSaved(*type, rule.pattern)) {
     case Problem::None: break;
     case Problem::Empty: return refuse(QStringLiteral("no pattern"));
     case Problem::TooLong: return refuse(QStringLiteral("a pattern longer than %1 characters").arg(maxPatternLength));
     case Problem::Invalid:
-    case Problem::Unsupported: return refuse(QStringLiteral("a regular expression that cannot be used"));
+    case Problem::Unsupported:
+    case Problem::SoftHyphen: return refuse(QStringLiteral("a regular expression that cannot be used"));
     }
     // Absent, each has its default; anything but true or false could be
     // read as a broader rule than the one written.
@@ -293,12 +319,24 @@ QString flagsKey(const QList<Rule> &rules) {
 
 Rules::Rules(const QList<Rule> &rules) {
     for (const Rule &rule : rules) {
-        if (!rule.enabled || check(rule.type, rule.pattern) != Problem::None)
+        if (!rule.enabled || checkSaved(rule.type, rule.pattern) != Problem::None)
             continue;
         Compiled compiled{rule, {}};
         // The pattern reads as the text does, with any lone surrogate in it
         // replaced, so that it can still match what it was written for.
         compiled.rule.pattern = wellFormed(rule.pattern);
+        // A word or phrase loses its soft hyphens as the text does, so one
+        // written "cryp&shy;to" matches "crypto". One of soft hyphens only is
+        // no text to look for, and would otherwise match every article. A
+        // regular expression is left as written: dropping a character from it
+        // can change what the rest means (the "+" after it, a class or an
+        // escape it is in), so it is matched as the user wrote it, against
+        // text that holds no soft hyphen.
+        if (rule.type != Type::Regex) {
+            compiled.rule.pattern = withoutSoftHyphens(compiled.rule.pattern);
+            if (compiled.rule.pattern.isEmpty())
+                continue;
+        }
         if (rule.type == Type::Regex)
             compiled.expression = compile(utf8(compiled.rule.pattern), rule.caseSensitive);
         if (compiled.expression && !compiled.expression->ok())

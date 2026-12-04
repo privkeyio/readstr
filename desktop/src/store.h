@@ -732,6 +732,9 @@ private:
     // Migration 15's work: decodes the Latin-1 entities that an older
     // readstr left as written in stored titles, summaries, and authors.
     bool decodeStoredLatin1Entities();
+    // Migration 16's work: works out again the filter flags of the articles
+    // that read differently now that the rules ignore soft hyphens.
+    bool refilterSoftHyphenatedItems();
     // The rules as saved, compiled once for as long as they stay the same.
     const KeywordFilter::Rules *compiledFilterRules();
     // The filter rules as kept, one JSON text each, in order.

@@ -318,6 +318,7 @@
   "A pattern can be at most %L1 characters long": "Шаблон может быть не длиннее %L1 символов",
   "This is not a valid regular expression: %1": "Это неправильное регулярное выражение: %1",
   "Regular expressions here cannot use lookarounds or backreferences": "Регулярные выражения здесь не могут использовать опережающие и ретроспективные проверки или обратные ссылки",
+  "Readstr ignores soft hyphens in articles, so one in a regular expression never matches anything; remove it": "Readstr не учитывает мягкие переносы в статьях, поэтому мягкий перенос в регулярном выражении никогда ничему не соответствует; удалите его",
   "Cannot save the filter rules: %1": "Не удаётся сохранить правила фильтров: %1",
   "Cannot apply the filter rules: %1": "Не удаётся применить правила фильтрации: %1",
   "Cannot mark the matching articles read: %1": "Не удаётся отметить подходящие статьи прочитанными: %1",

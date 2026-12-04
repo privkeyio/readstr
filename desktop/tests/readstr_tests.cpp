@@ -978,12 +978,12 @@ private slots:
         {
             Store store;
             QVERIFY2(store.open(path), qPrintable(store.lastError()));
-            QCOMPARE(store.schemaVersion(), 15);
+            QCOMPARE(store.schemaVersion(), 16);
             QVERIFY(store.addFeed("https://a.example.com/feed", "A"));
         }
         Store again;
         QVERIFY2(again.open(path), qPrintable(again.lastError()));
-        QCOMPARE(again.schemaVersion(), 15);
+        QCOMPARE(again.schemaVersion(), 16);
         QCOMPARE(again.feeds().size(), 1);
 
         QSqlDatabase raw = QSqlDatabase::addDatabase("QSQLITE", "raw");
@@ -1086,7 +1086,7 @@ private slots:
         }
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 15);
+        QCOMPARE(store.schemaVersion(), 16);
         QCOMPARE(searchTitles(store, "engine"), QStringList{"Kept title"});
         QCOMPARE(searchTitles(store, "lovelace"), QStringList{"Kept title"});
         QCOMPARE(searchTitles(store, "summary"), QStringList{"Kept title"});
@@ -1132,7 +1132,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 15);
+        QCOMPARE(store.schemaVersion(), 16);
         QCOMPARE(searchTitles(store, "cooperate"), QStringList{title});
         QCOMPARE(searchTitles(store, "café"), QStringList{title});
         QVERIFY(searchTitles(store, "operate").isEmpty());
@@ -1178,7 +1178,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 15);
+        QCOMPARE(store.schemaVersion(), 16);
         const auto row = [&path](const char *guid, const QString &column) {
             QString value;
             {
@@ -1262,7 +1262,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 15);
+        QCOMPARE(store.schemaVersion(), 16);
         QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM items WHERE guid = '%1' AND title = 'Crème'"
                                         " AND is_read = 1").arg(creme.guid)),
                  1);
@@ -1306,7 +1306,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 15);
+        QCOMPARE(store.schemaVersion(), 16);
         QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM items WHERE guid = '%1' AND title = 'Café notes'")
                                     .arg(decoded)),
                  1);
@@ -1393,7 +1393,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 15);
+        QCOMPARE(store.schemaVersion(), 16);
         QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM items WHERE title = 'éé'"), 2);
         QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM items WHERE guid = '%1'").arg(decoded)), 1);
         QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM items WHERE guid IN ('%1', '%2')").arg(first, second)),
@@ -1419,7 +1419,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 15);
+        QCOMPARE(store.schemaVersion(), 16);
         QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM feeds WHERE title = '%1' AND url = '%1'"
                                         " AND description = 'Café'")
                                     .arg(url)),
@@ -1460,7 +1460,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 15);
+        QCOMPARE(store.schemaVersion(), 16);
         QCOMPARE(store.articles({}).size(), 1);
         QCOMPARE(store.articles({}).first().title, QString("Tea notes"));
         const auto counts = store.counts();
@@ -1479,6 +1479,167 @@ private slots:
         QVERIFY(ran);
         QCOMPARE(rawCount(path, "SELECT filter_flags FROM items WHERE guid = 'old'"), 1);
         QCOMPARE(rawCount(path, "SELECT filter_flags FROM items WHERE guid = 'other'"), 4);
+    }
+
+    // The flags a readstr older than migration 16 stored were worked out
+    // with the soft hyphens still in the text, so they are worked out again
+    // in the migration, with no window started: a hide rule for "crypto"
+    // hides the article stored as "cryp&shy;to". Only an article that holds
+    // a soft hyphen is read again, unless a rule's pattern holds one, when
+    // every article is. A mark-read rule sets the flag only, as a pass does.
+    void softHyphenMigrationAppliesFilterRulesAgain()
+    {
+        const QChar shy(0x00AD);
+        for (const bool hyphenatedRule : {false, true}) {
+            QTemporaryDir dir;
+            const QString path = dir.path() + "/readstr.db";
+            {
+                Store store;
+                QVERIFY2(store.open(path), qPrintable(store.lastError()));
+                const qint64 feed = store.addFeed("https://a.example.com/feed", "A");
+                QVERIFY(store.setFilterRules(
+                    {filterRule("crypto", KeywordFilter::Target::Any),
+                     filterRule("bitcoin", KeywordFilter::Target::Author, KeywordFilter::Type::Word,
+                                KeywordFilter::Action::MarkRead),
+                     filterRule(hyphenatedRule ? QString("ether") + shy + "eum" : QString("ethereum"),
+                                KeywordFilter::Target::Title)}));
+                QList<ParsedItem> items;
+                for (const auto &[guid, title, content, author] :
+                     {std::tuple{"content", "Notes", "<p>cryp&shy;to</p>", QString()},
+                      std::tuple{"author", "Tea", "", QString("bit") + shy + "coin"},
+                      std::tuple{"plain", "Ethereum", "", QString()}}) {
+                    ParsedItem item;
+                    item.guid = guid;
+                    item.title = title;
+                    item.content = content;
+                    item.author = author;
+                    items << item;
+                }
+                store.saveItems(feed, items);
+            }
+            // As an older readstr left them, the mark-read rule having
+            // missed the article as it arrived.
+            QCOMPARE(rawExec(path, "UPDATE items SET filter_flags = 0, is_read = 0"), QString());
+            QCOMPARE(rawExec(path, "PRAGMA user_version = 15"), QString());
+
+            Store store;
+            QVERIFY2(store.open(path), qPrintable(store.lastError()));
+            QCOMPARE(store.schemaVersion(), 16);
+            const QString flags = "SELECT filter_flags FROM items WHERE guid = '%1'";
+            QCOMPARE(rawCount(path, flags.arg("content")), 1);
+            QCOMPARE(rawCount(path, flags.arg("author")), 4);
+            QCOMPARE(rawCount(path, "SELECT is_read FROM items WHERE guid = 'author'"), 0);
+            // Read again only when a rule's pattern holds a soft hyphen; with
+            // none, its text reads as it did, and so do its stored flags.
+            QCOMPARE(rawCount(path, flags.arg("plain")), hyphenatedRule ? 1 : 0);
+            const auto counts = store.counts();
+            QVERIFY(counts);
+            QCOMPARE(counts->unread, hyphenatedRule ? 1 : 2);
+            // The rules' pass has nothing left to do.
+            bool ran = true;
+            QVERIFY(store.applyFilterRules({}, &ran));
+            QVERIFY(!ran);
+        }
+    }
+
+    // A word or phrase of soft hyphens only, which an older readstr matched
+    // as written, is skipped now, so the flags it set are cleared even when
+    // it is the only rule left to apply, alone or beside a disabled one.
+    void softHyphenMigrationClearsWhatARuleOfSoftHyphensOnlySet()
+    {
+        for (const bool disabledRule : {false, true}) {
+            QTemporaryDir dir;
+            const QString path = dir.path() + "/readstr.db";
+            {
+                Store store;
+                QVERIFY2(store.open(path), qPrintable(store.lastError()));
+                QList<KeywordFilter::Rule> rules{filterRule(QString(QChar(0x00AD)), KeywordFilter::Target::Any)};
+                if (disabledRule) {
+                    rules << filterRule("crypto", KeywordFilter::Target::Any);
+                    rules.last().enabled = false;
+                }
+                QVERIFY(store.setFilterRules(rules));
+                const qint64 feed = store.addFeed("https://a.example.com/feed", "A");
+                ParsedItem item;
+                item.guid = "content";
+                item.title = "Notes";
+                item.content = "<p>cryp&shy;to</p>";
+                QCOMPARE(store.saveItems(feed, {item}), 1);
+            }
+            // As an older readstr left it, the rule hiding the article.
+            QCOMPARE(rawExec(path, "UPDATE items SET filter_flags = 1"), QString());
+            QCOMPARE(rawExec(path, "PRAGMA user_version = 15"), QString());
+
+            Store store;
+            QVERIFY2(store.open(path), qPrintable(store.lastError()));
+            QCOMPARE(store.schemaVersion(), 16);
+            QCOMPARE(rawCount(path, "SELECT filter_flags FROM items"), 0);
+            QCOMPARE(store.articles({}).size(), 1);
+            // A pass over the library agrees.
+            QCOMPARE(rawExec(path, "UPDATE filter_state SET applied = NULL"), QString());
+            bool ran = false;
+            QVERIFY(store.applyFilterRules({}, &ran));
+            QVERIFY(ran);
+            QCOMPARE(rawCount(path, "SELECT filter_flags FROM items"), 0);
+        }
+    }
+
+    // Migration 16 writes the flags a pass over the library would, whichever
+    // way the soft hyphen is written: a hexadecimal or zero-padded entity, a
+    // title holding one, or a Markdown article's text. `&SHY;` is no entity,
+    // as entity names mind case, so it stays text that a rule for "crypto"
+    // does not find.
+    void softHyphenMigrationWritesWhatAPassWould()
+    {
+        const QChar shy(0x00AD);
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        {
+            Store store;
+            QVERIFY2(store.open(path), qPrintable(store.lastError()));
+            const qint64 feed = store.addFeed("https://a.example.com/feed", "A");
+            QVERIFY(store.setFilterRules({filterRule("crypto", KeywordFilter::Target::Content),
+                                          filterRule("ethereum", KeywordFilter::Target::Title,
+                                                     KeywordFilter::Type::Word, KeywordFilter::Action::MarkRead)}));
+            QList<ParsedItem> items;
+            for (const auto &[guid, title, content, address] :
+                 {std::tuple{"hex", QString("Notes"), QString("<p>cryp&#xAD;to</p>"), QString()},
+                  std::tuple{"padded", QString("Notes"), QString("<p>cryp&#0173;to</p>"), QString()},
+                  std::tuple{"upper", QString("Notes"), QString("<p>cryp&SHY;to</p>"), QString()},
+                  std::tuple{"markdown", QString("Notes"), QString("Some *cryp") + shy + "to* news",
+                             QString("30023:abc:markdown")},
+                  std::tuple{"title", QString("Ether") + shy + "eum news", QString("<p>body</p>"), QString()}}) {
+                ParsedItem item;
+                item.guid = guid;
+                item.title = title;
+                item.content = content;
+                item.address = address;
+                item.revision = address.isEmpty() ? 0 : 1;
+                items << item;
+            }
+            store.saveItems(feed, items);
+        }
+        // As an older readstr left them, none of the rules having matched.
+        QCOMPARE(rawExec(path, "UPDATE items SET filter_flags = 0, is_read = 0"), QString());
+        QCOMPARE(rawExec(path, "PRAGMA user_version = 15"), QString());
+
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        QCOMPARE(store.schemaVersion(), 16);
+        const QStringList guids{"hex", "padded", "upper", "markdown", "title"};
+        const auto flags = [&path, &guids] {
+            QList<int> list;
+            for (const QString &guid : guids)
+                list << rawCount(path, QString("SELECT filter_flags FROM items WHERE guid = '%1'").arg(guid));
+            return list;
+        };
+        const QList<int> migrated = flags();
+        QCOMPARE(migrated, (QList<int>{1, 1, 0, 1, 4}));
+        QCOMPARE(rawExec(path, "UPDATE filter_state SET applied = NULL"), QString());
+        bool ran = false;
+        QVERIFY(store.applyFilterRules({}, &ran));
+        QVERIFY(ran);
+        QCOMPARE(flags(), migrated);
     }
 
     // A row the migration keys by its decoded title keeps the reads synced
@@ -1516,7 +1677,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 15);
+        QCOMPARE(store.schemaVersion(), 16);
         QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM sync_read WHERE guid = '%1'").arg(newOne)), 1);
         QCOMPARE(rawCount(path, QString("SELECT is_read FROM items WHERE guid = '%1'").arg(newOne)), 0);
         QCOMPARE(rawCount(path, QString("SELECT is_read FROM items WHERE guid = '%1'").arg(newTwo)), 1);
@@ -1550,7 +1711,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 15);
+        QCOMPARE(store.schemaVersion(), 16);
         QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM items WHERE guid = '%1'").arg(newKey)), 2);
         QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM sync_read WHERE guid = '%1'").arg(newKey)), 1);
         QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM items WHERE is_read = 1"), 0);
@@ -2648,7 +2809,7 @@ private slots:
             for (int i = 0; i < 8; ++i)
                 threads << QThread::create([&failures, path] {
                     Store store;
-                    if (!store.open(path) || store.schemaVersion() != 15) {
+                    if (!store.open(path) || store.schemaVersion() != 16) {
                         qWarning("%s", qPrintable(store.lastError()));
                         ++failures;
                     }
@@ -2703,7 +2864,7 @@ private slots:
 
         Store writer;
         QVERIFY2(writer.open(path), qPrintable(writer.lastError()));
-        QCOMPARE(writer.schemaVersion(), 15);
+        QCOMPARE(writer.schemaVersion(), 16);
         QCOMPARE(writer.articles({0, false, false, 0}).size(), workers * perRound);
 
         // A reader in the middle of a transaction neither blocks a writer
@@ -6491,6 +6652,133 @@ private slots:
         QCOMPARE(rawCount(path, flags.arg("author")), 2);
     }
 
+    // A word or phrase of soft hyphens only, which the rules skip, and a
+    // regular expression with one, which never meets one in the text, are
+    // refused as they are written, with why. Rules saved before keep loading
+    // and saving as written, so none is dropped.
+    void keywordFilterRefusesSoftHyphensItWouldIgnore()
+    {
+        using namespace KeywordFilter;
+        const QChar shy(0x00AD);
+        for (const Type type : {Type::Contains, Type::Word}) {
+            QCOMPARE(check(type, QString(shy)), Problem::Empty);
+            QCOMPARE(check(type, QString(3, shy)), Problem::Empty);
+            QCOMPARE(check(type, QString("cryp") + shy + "to"), Problem::None);
+            QCOMPARE(checkSaved(type, QString(shy)), Problem::None);
+        }
+        QCOMPARE(check(Type::Regex, QString("cryp") + shy + "to"), Problem::SoftHyphen);
+        QCOMPARE(check(Type::Regex, QString("cryp") + shy + "?to"), Problem::SoftHyphen);
+        QCOMPARE(check(Type::Regex, QString(shy)), Problem::SoftHyphen);
+        QCOMPARE(checkSaved(Type::Regex, QString("cryp") + shy + "to"), Problem::None);
+        // Another fault is told before the soft hyphen.
+        QCOMPARE(check(Type::Regex, QString("(") + shy), Problem::Invalid);
+        QCOMPARE(check(Type::Regex, QString(maxPatternLength + 1, shy)), Problem::TooLong);
+
+        QList<Rule> saved{filterRule(QString(shy), Target::Any),
+                          filterRule(QString("a") + shy + "b", Target::Title, Type::Regex)};
+        for (const Rule &rule : saved) {
+            const auto loaded = fromJson(toJson(rule, 0));
+            QVERIFY(loaded);
+            QCOMPARE(*loaded, rule);
+        }
+
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        const auto stored = [] {
+            Store store;
+            QStringList dropped;
+            const auto rules = store.open() ? store.filterRules(&dropped) : std::nullopt;
+            return rules && dropped.isEmpty() ? *rules : QList<Rule>{};
+        };
+        {
+            Store store;
+            QVERIFY2(store.open(), qPrintable(store.lastError()));
+            QVERIFY2(store.setFilterRules(saved), qPrintable(store.lastError()));
+        }
+        QCOMPARE(stored(), saved);
+        Backend backend;
+        QCOMPARE(backend.filterRules().size(), 2);
+        QCOMPARE(backend.filterProblem("regex", QString("cryp") + shy + "to"),
+                 QString("Readstr ignores soft hyphens in articles, so one in a regular expression never matches "
+                         "anything; remove it"));
+        QCOMPARE(backend.filterProblem("word", QString(shy)), QString("Enter a word, a phrase, or a pattern"));
+        QCOMPARE(backend.filterProblem("contains", QString("cryp") + shy + "to"), QString());
+        QVERIFY(!backend.saveFilterRule(-1, {{"pattern", QString("cryp") + shy + "to"}, {"target", "title"},
+                                             {"type", "regex"}, {"action", "hide"}}));
+        QVERIFY(!backend.saveFilterRule(-1, {{"pattern", QString(shy)}, {"target", "title"}, {"type", "contains"},
+                                             {"action", "hide"}}));
+        QCOMPARE(backend.filterRules().size(), 2);
+        // A change to the list saves the rules saved before as they are.
+        backend.setFilterRuleEnabled(0, false);
+        saved.first().enabled = false;
+        QTRY_COMPARE(stored(), saved);
+    }
+
+    // A rule reads an article without its soft hyphens, as the search and a
+    // saved view's words do, so "cryp&shy;to", shown as "crypto", is hidden
+    // or marked read by a rule for "crypto", whichever way the feed wrote
+    // the hyphen and whichever field holds it. A word or phrase written with
+    // one loses it too, and one of soft hyphens only matches nothing.
+    void keywordFilterIgnoresSoftHyphens()
+    {
+        using namespace KeywordFilter;
+        const QChar shy(0x00AD);
+        const QString split = QString("cryp") + shy + "to";
+        for (const Type type : {Type::Contains, Type::Word, Type::Regex}) {
+            QVERIFY(Rules({filterRule("crypto", Target::Title, type)}).evaluate(split + " news", {}, {}).hidden);
+            QVERIFY(Rules({filterRule("crypto", Target::Content, type)}).evaluate("t", "on " + split, {}).hidden);
+            QVERIFY(Rules({filterRule("crypto", Target::Author, type)}).evaluate("t", {}, split).hidden);
+            const Outcome read =
+                Rules({filterRule("crypto", Target::Any, type, Action::MarkRead)}).evaluate("t", split, {});
+            QVERIFY(read.markRead && !read.hidden);
+        }
+        for (const Type type : {Type::Contains, Type::Word}) {
+            QVERIFY(Rules({filterRule(split, Target::Title, type)}).evaluate("crypto news", {}, {}).hidden);
+            for (const QString &only : {QString(shy), QString(3, shy)}) {
+                const Rules rules({filterRule(only, Target::Any, type)});
+                QVERIFY(rules.isEmpty());
+                QVERIFY(!rules.evaluate("crypto", split, QString(shy)).hidden);
+            }
+        }
+        // A regular expression is kept as written, so one of a soft hyphen
+        // only finds none in text that has lost them.
+        QVERIFY(!Rules({filterRule(QString(shy), Target::Any, Type::Regex)}).evaluate("t", split, {}).hidden);
+
+        // As an article is saved, with the hyphen as the parser leaves it in
+        // a title or an author, and as an entity in the content.
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        QVERIFY(store.setFilterRules({filterRule("crypto", Target::Title, Type::Word),
+                                      filterRule("crypto", Target::Content),
+                                      filterRule("crypto", Target::Author),
+                                      filterRule("bitcoin", Target::Any, Type::Word, Action::MarkRead)}));
+        const qint64 feed = store.addFeed("https://a.invalid/feed", "A");
+        QList<ParsedItem> items;
+        for (const auto &[guid, title, content, author] :
+             {std::tuple{"title", FeedParser::decodeEntities("Cryp&shy;to news"), "", QString()},
+              std::tuple{"named", QString("Plain"), "<p>cryp&shy;to</p>", QString()},
+              std::tuple{"numeric", QString("Plain"), "<p>cryp&#173;to</p>", QString()},
+              std::tuple{"author", QString("Plain"), "", split},
+              std::tuple{"read", QString("Plain"), "<p>bit&shy;coin</p>", QString()},
+              std::tuple{"kept", QString("Plain"), "<p>crypt</p>", QString()}}) {
+            ParsedItem item;
+            item.guid = guid;
+            item.title = title;
+            item.content = content;
+            item.author = author;
+            items << item;
+        }
+        QCOMPARE(store.saveItems(feed, items), 2);
+        const QString flags = "SELECT filter_flags FROM items WHERE guid = '%1'";
+        for (const char *hidden : {"title", "named", "numeric", "author"})
+            QCOMPARE(rawCount(path, flags.arg(hidden)), 1);
+        QCOMPARE(rawCount(path, flags.arg("read")), 4);
+        QCOMPARE(rawCount(path, flags.arg("kept")), 0);
+    }
+
     // A rule change reads and works out the library outside any write
     // transaction and writes it in short batches, so other connections
     // write meanwhile; an item saved during the pass keeps the flags its
@@ -7688,7 +7976,7 @@ private slots:
             QCOMPARE(rawExec(path, statement), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 15);
+        QCOMPARE(store.schemaVersion(), 16);
         QVERIFY(store.filterRules() && store.filterRules()->isEmpty());
         // No rules hide anything, so there is no pass to make.
         bool ran = true;
@@ -7709,7 +7997,7 @@ private slots:
             QCOMPARE(rawExec(path, statement), QString());
         Store again;
         QVERIFY2(again.open(path), qPrintable(again.lastError()));
-        QCOMPARE(again.schemaVersion(), 15);
+        QCOMPARE(again.schemaVersion(), 16);
         QCOMPARE(rawCount(path, "SELECT saves FROM filter_state WHERE applied IS NOT NULL"), 0);
         QVERIFY(again.applyFilterRules({}, &ran));
         QVERIFY(!ran);
@@ -12733,7 +13021,7 @@ private slots:
             QCOMPARE(rawExec(path, statement), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 15);
+        QCOMPARE(store.schemaVersion(), 16);
         QList<Feed> feeds = store.feeds();
         QCOMPARE(feeds.size(), 1);
         const qint64 id = feeds.first().id;
@@ -17479,7 +17767,7 @@ private slots:
         }
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 15);
+        QCOMPARE(store.schemaVersion(), 16);
         QCOMPARE(store.articles({}).first().title, QString("Old"));
         QVERIFY(store.articles({}).first().starred);
         const SyncAccount none = store.syncAccount();
@@ -18901,7 +19189,7 @@ private slots:
         }
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 15);
+        QCOMPARE(store.schemaVersion(), 16);
         QList<Article> articles = store.articles({});
         QCOMPARE(articles.size(), 1);
         QCOMPARE(articles.first().title, QString("Old"));
@@ -18964,7 +19252,7 @@ private slots:
         }
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 15);
+        QCOMPARE(store.schemaVersion(), 16);
         const QList<Feed> feeds = store.feeds();
         QCOMPARE(feeds.size(), 2);
         for (const Feed &feed : feeds) {
@@ -19274,7 +19562,7 @@ private slots:
         {
             Store store;
             QVERIFY2(store.open(path), qPrintable(store.lastError()));
-            QCOMPARE(store.schemaVersion(), 15);
+            QCOMPARE(store.schemaVersion(), 16);
             const QList<Feed> feeds = store.feeds();
             QCOMPARE(feeds.size(), 1);
             QCOMPARE(feeds.first().title, QString("Ada"));
@@ -24793,7 +25081,7 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         {
             Store store;
             QVERIFY2(store.open(path), qPrintable(store.lastError()));
-            QCOMPARE(store.schemaVersion(), 15);
+            QCOMPARE(store.schemaVersion(), 16);
             QVERIFY(store.setSyncAccount(syncNpub(), syncPubkey(), {}));
             QCOMPARE(store.feed(a)->tags, QStringList{"pulled"});
             QCOMPARE(store.syncAccount().publishPending & subscriptionsEditedBit, 0);
@@ -24852,7 +25140,7 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
             QCOMPARE(rawExec(path, statement), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 15);
+        QCOMPARE(store.schemaVersion(), 16);
         const auto generation = [](const QString &db) {
             return rawCount(db, "SELECT generation FROM subscriptions_owner WHERE id = 1");
         };
