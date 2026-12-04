@@ -16871,6 +16871,192 @@ private slots:
                  QString("<a href=\"https://blog.example.com/i.png\">[image]</a>"));
     }
 
+    // A control character the reader would draw as a box, or as nothing in
+    // a font with an empty glyph for it, is a space in the sanitizer's HTML,
+    // as FeedParser::cleanText() makes it for the rules, the search, and
+    // saved views; so is a byte-order mark read in the wrong order. Those Qt
+    // shows as a space already (the tab, the line breaks, and NEL) stay as
+    // they are, a NUL is still U+FFFD, and the interlinear annotation
+    // characters, which are no controls, stay. Either way the reader's text
+    // is the text the rules read.
+    void sanitizerShowsControlsAsSpaces()
+    {
+        const QUrl base("https://blog.example.com/");
+        QList<char32_t> codes;
+        for (char32_t code = 1; code < 0x20; ++code)
+            codes << code;
+        for (char32_t code = 0x7F; code < 0xA0; ++code)
+            codes << code;
+        codes << 0xFFFE << 0xFFF9 << 0xFFFA << 0xFFFB;
+        for (const char32_t code : codes) {
+            const QString character = QString::fromUcs4(&code, 1);
+            const QByteArray name = QByteArray::number(uint(code), 16);
+            const bool control = QChar::category(code) == QChar::Other_Control || code == 0xFFFE;
+            const bool kept = !control || QChar::isSpace(code);
+            const QString html = QStringLiteral("<p>cry&#x%1;pto</p>").arg(uint(code), 0, 16);
+            const QString sanitized = Sanitizer::toRichText(html, base);
+            QCOMPARE(sanitized, "<p>cry" + (kept ? character : QString(" ")) + "pto</p>");
+            QCOMPARE(Sanitizer::toRichText("<p>cry" + character + "pto</p>", base), sanitized);
+            QTextDocument document;
+            document.setHtml(sanitized);
+            const QString shown = document.toPlainText();
+            QVERIFY2(shown == FeedParser::plainText(html), name);
+            QVERIFY2(shown == (control ? QString("cry pto") : "cry" + character + "pto"), name);
+            // A description is on one line, its spaces of any kind made one.
+            const QString described = kept && !QChar::isSpace(code) ? character : QString(" ");
+            QCOMPARE(Sanitizer::toRichText("<img src=\"/i.png\" alt=\"cry" + character + "pto\">", base),
+                     "<a href=\"https://blog.example.com/i.png\">[image: cry" + described + "pto]</a>");
+        }
+        QCOMPARE(Sanitizer::toRichText(QString("<p>a\tb\r\nc\fd\ve</p>"), base), QString("<p>a\tb\r\nc\fd\ve</p>"));
+        QCOMPARE(Sanitizer::toRichText(QString("<p>a") + QChar(0) + "b</p>", base), QString(u"<p>a\uFFFDb</p>"));
+    }
+
+    // Inside a pre Qt drops a carriage return and draws a form feed with no
+    // width, so either would join the words the rules read apart. There a
+    // carriage return is a line break, one with the line feed after it, and
+    // a form feed, vertical tab, or NEL is a space; the tab and line feed
+    // stay. The reader shows the two words the rules read.
+    void sanitizerKeepsWordsApartInPre()
+    {
+        const QUrl base("https://blog.example.com/");
+        const QList<std::pair<QString, QString>> splits{
+            {"&#13;", "\n"},      {"\r", "\n"},        {"\r\n", "\n"},     {"&#13;&#10;", "\n"},
+            {"&#12;", " "},       {"\f", " "},          {"&#11;", " "},       {"\v", " "},
+            {"&#x85;", " "},      {QString(QChar(0x85)), " "}, {"\t", "\t"}, {"\n", "\n"}};
+        for (const auto &[between, shown] : splits) {
+            const QString html = "<pre>cry" + between + "pto</pre>";
+            const QString sanitized = Sanitizer::toRichText(html, base);
+            QVERIFY2(sanitized == "<pre>cry" + shown + "pto</pre>", qPrintable(sanitized));
+            QTextDocument document;
+            document.setHtml(sanitized);
+            const QString text = document.toPlainText();
+            QVERIFY2(text.size() == 7 && text.startsWith("cry") && text.endsWith("pto") && text.at(3).isSpace(),
+                     qPrintable(html));
+            QCOMPARE(text.simplified(), FeedParser::plainText(html));
+        }
+        QTextDocument document;
+        document.setHtml(Sanitizer::toRichText(QString("<pre>a\tb\r\nc\r\rd\n</pre>"), base));
+        QCOMPARE(document.toPlainText(), QString("a\tb\nc\n\nd"));
+    }
+
+    // An image's description or an embed's title of control characters
+    // alone is none: the label is the one with no description, and without
+    // labels, as for the search index, there is nothing between the words.
+    // An index built before the sanitizer read these as spaces has a space
+    // between them, and is left so: it differs only where the description
+    // is nothing but controls, as where it is empty.
+    void sanitizerTakesDescriptionsOfControlsForNone()
+    {
+        const QUrl base("https://blog.example.com/");
+        const QString image("<p>a<img src=\"/i.png\" alt=\"&#1;\">b</p>");
+        const QString embed("<p>a<iframe src=\"https://video.example.com/v\" title=\"&#1;&#x7f;\"></iframe>b</p>");
+        QCOMPARE(Sanitizer::toRichText(image, base),
+                 QString("<p>a<a href=\"https://blog.example.com/i.png\">[image]</a>b</p>"));
+        QCOMPARE(Sanitizer::toRichText(embed, base),
+                 QString("<p>a<a href=\"https://video.example.com/v\">[embed: video.example.com]</a>b</p>"));
+        Sanitizer::Options options;
+        options.imageLabels = false;
+        for (const QString &html : {image, embed}) {
+            const QString sanitized = Sanitizer::toRichText(html, base, options);
+            QCOMPARE(sanitized, QString("<p>ab</p>"));
+            QCOMPARE(FeedParser::plainText(sanitized, FeedParser::InlineTags::Join), QString("ab"));
+        }
+    }
+
+    // A summary stored before FeedParser::cleanText() made U+FFFE a space
+    // may hold one, and shows a space for it, as for a control character;
+    // the tab stays for Qt to show as a space.
+    void plainToRichTextShowsControlsAsSpaces()
+    {
+        QCOMPARE(Sanitizer::plainToRichText(QString(u"cry\uFFFEpto\u0001x\tz")), QString("<p>cry pto x\tz</p>"));
+    }
+
+    // A feed that splits a word with a control character, as "cry&#1;pto"
+    // or "cry&#x85;pto", has the reader show two words, and the rules, the
+    // search, and saved views read two words too, in the title and in the
+    // text alike: a rule for "crypto" passes the article by, as does the
+    // search for it and a view's word, while a rule for the halves, or for
+    // the two as a phrase, finds it. An interlinear annotation character
+    // (U+FFF9) splits the word in the reader just as visibly, and is a
+    // character between the halves, not a space, to the rules.
+    void controlCharactersSplitWordsAsTheReaderShows()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        using KeywordFilter::Target;
+        using KeywordFilter::Type;
+        // Each reference, the name of its articles, and the words as the
+        // reader shows them.
+        const QList<std::tuple<QByteArray, QByteArray, QString>> splits{
+            {"&amp;#1;", "1", QString("cry pto")},
+            {"&amp;#x85;", "85", QString("cry pto")},
+            {"&amp;#xFFF9;", "fff9", QString(u"cry\uFFF9pto")}};
+        QByteArray xml = "<rss><channel>";
+        for (const auto &[reference, name, shown] : splits)
+            xml += "<item><guid>t" + name + "</guid><title>cry" + reference + "pto " + name + "</title>"
+                   "<description>x</description></item><item><guid>c" + name + "</guid><title>Text " + name
+                   + "</title><description>&lt;p&gt;all about cry" + reference
+                   + "pto today&lt;/p&gt;</description></item>";
+        xml += "<item><guid>whole</guid><title>Whole</title><description>crypto</description></item>"
+               "</channel></rss>";
+        const auto parsed = FeedParser::parse(xml, QUrl("https://a.example.com/feed"));
+        QVERIFY(parsed && parsed->items.size() == 7);
+        QStringList all;
+        for (int i = 0; i < splits.size(); ++i) {
+            const auto &[reference, name, shown] = splits.at(i);
+            const ParsedItem &titled = parsed->items.at(2 * i);
+            const ParsedItem &text = parsed->items.at(2 * i + 1);
+            QCOMPARE(titled.title, shown + " " + name);
+            QTextDocument document;
+            document.setHtml(Sanitizer::toRichText(text.content, QUrl()));
+            QCOMPARE(document.toPlainText(), "all about " + shown + " today");
+            all << titled.title << text.title;
+        }
+        all.sort();
+
+        const qint64 feed = store.addFeed("https://a.example.com/feed", "A");
+        QCOMPARE(store.saveItems(feed, parsed->items), 7);
+        // Highlighted when a rule for "crypto" finds the article, marked
+        // read when one for the second half does.
+        const QString flags = "SELECT filter_flags FROM items WHERE guid = '%1'";
+        for (const Type type : {Type::Contains, Type::Word}) {
+            QVERIFY(store.setFilterRules(
+                {filterRule("crypto", Target::Any, type, KeywordFilter::Action::Highlight),
+                 filterRule("pto", Target::Any, Type::Word, KeywordFilter::Action::MarkRead)}));
+            QCOMPARE(rawCount(path, flags.arg("whole")), 2);
+            for (const auto &[reference, name, shown] : splits)
+                for (const QString field : {"t", "c"})
+                    QVERIFY2(rawCount(path, flags.arg(field + name)) == 4, qPrintable(field + name));
+        }
+        // A phrase rule finds the halves parted by a space, and not by
+        // U+FFF9, which the reader shows as a character of its own.
+        const KeywordFilter::Rules phrase({filterRule("cry pto", Target::Any)});
+        QVERIFY(phrase.evaluate("cry pto", {}, {}).hidden);
+        QVERIFY(!phrase.evaluate(QString(u"cry\uFFF9pto"), {}, {}).hidden);
+
+        const auto titles = [&store](const ArticleFilter &filter) {
+            QStringList listed = titlesOf(store.articles(filter));
+            listed.sort();
+            return listed;
+        };
+        QCOMPARE(searchTitles(store, "crypto"), QStringList{"Whole"});
+        QStringList found = searchTitles(store, "cry pto");
+        found.sort();
+        QCOMPARE(found, all);
+        ArticleFilter filter;
+        filter.includeWords = {"crypto"};
+        QCOMPARE(titles(filter), QStringList{"Whole"});
+        filter.includeWords = {"cry pto"};
+        QCOMPARE(titles(filter), (QStringList{"Text 1", "Text 85", "cry pto 1", "cry pto 85"}));
+        filter = {};
+        filter.excludeWords = {"crypto"};
+        QCOMPARE(titles(filter), all);
+        filter.excludeWords = {"cry pto"};
+        QCOMPARE(titles(filter), (QStringList{"Text fff9", "Whole", QString(u"cry\uFFF9pto fff9")}));
+    }
+
     // A slot released on another thread is given back on the Fetcher's.
     void fetcherTakesAReleaseFromAnotherThread()
     {

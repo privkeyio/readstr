@@ -76,6 +76,44 @@ bool breaksLines(QChar character) {
     return isSpace(character) || (character.isSpace() && character != QChar::Nbsp);
 }
 
+// Qt draws a control character that it does not take for a space, and a
+// byte-order mark read in the wrong byte order, as a box with its code in
+// it, or as whatever glyph a font gives it, which can be nothing at all; so
+// a feed could write "cry&#1;pto" for the reader to show "crypto" where the
+// filter rules, the search, and saved views read "cry pto". Each is a space
+// here, as FeedParser::cleanText() makes it there, so the reader shows the
+// gap the rules read whatever the fonts. The sanitizer's text is also what
+// the search index and the filter rules read, but their words stay as they
+// were: cleanText() read these as spaces already. The tab, line breaks, and
+// the others Qt takes for spaces it collapses into one outside a pre, so
+// they are left to it here; inside one withPreformattedBreaks() sees to
+// them. The interlinear annotation characters (U+FFF9 to U+FFFB) are no
+// controls and stay too: with the fonts tried Qt drew a box or a glyph for
+// each, though that is up to the font, and the rules read them as
+// characters that are no letter, so neither shows a word the other misses.
+QString withControlsAsSpaces(QString text) {
+    for (QChar &character : text)
+        if (FeedParser::readsAsSpace(character) && !character.isSpace())
+            character = ' ';
+    return text;
+}
+
+// Inside a pre Qt drops a carriage return and draws a form feed with no
+// width at all, so "cry&#13;pto" would show as "crypto" where the rules read
+// two words; and how wide it draws a vertical tab or NEL is up to the font.
+// A carriage return, alone or before a line feed, is a line feed, as HTML
+// makes the line breaks it reads, and the others are spaces. The tab and
+// the line feed Qt shows as they are.
+QString withPreformattedBreaks(QString text) {
+    text.replace(QLatin1String("\r\n"), QLatin1String("\n"));
+    for (QChar &character : text)
+        if (character == '\r')
+            character = '\n';
+        else if (character == '\f' || character == '\v' || character == QChar(0x85))
+            character = ' ';
+    return text;
+}
+
 // Whether text[at] belongs to the character before it: a combining mark
 // (Thai, Lao, Khmer, and Burmese vowels and tones among them), a zero-width
 // joiner, a variation selector, or the second half of a surrogate pair.
@@ -154,7 +192,7 @@ QtStyle readQtStyle(const QString &style) {
 QString shortDescription(QString text) {
     text.replace(QChar(0), QChar(0xFFFD));
     text.removeIf(isDirectionOverride);
-    text = text.simplified();
+    text = withControlsAsSpaces(std::move(text)).simplified();
     if (text.size() > maxAltLength) {
         text.truncate(maxAltLength);
         // Never half of a surrogate pair.
@@ -267,6 +305,10 @@ public:
             return;
         QString decoded = FeedParser::decodeEntities(raw.toString());
         decoded.replace(QChar(0), QChar(0xFFFD));
+        decoded = withControlsAsSpaces(std::move(decoded));
+        const bool code = m_open.contains(QLatin1String("pre"));
+        if (code)
+            decoded = withPreformattedBreaks(std::move(decoded));
         // Embeddings, overrides and isolates can make the article read
         // differently than it is. The direction marks stay: right-to-left
         // articles need them to place punctuation and numbers.
@@ -279,7 +321,6 @@ public:
         // The reader wraps a pre's text, blanks and all, and Qt's line
         // layout never finishes on 65,536 blanks in a row there, so a long
         // run of them breaks too. Elsewhere Qt collapses them.
-        const bool code = m_open.contains(QLatin1String("pre"));
         QString broken;
         broken.reserve(decoded.size());
         for (qsizetype k = 0; k < decoded.size(); ++k) {
@@ -967,7 +1008,9 @@ QUrl webUrl(const QString &href, const QUrl &base) {
 }
 
 QString plainToRichText(const QString &text) {
-    QString clean = text.left(maxInputLength);
+    // A summary stored before FeedParser::cleanText() made U+FFFE a space
+    // may still hold one.
+    QString clean = withControlsAsSpaces(text.left(maxInputLength));
     clean.removeIf(isDirectionOverride);
     if (clean.isEmpty())
         return {};
