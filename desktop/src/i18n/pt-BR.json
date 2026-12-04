@@ -196,6 +196,7 @@
   "Enter a word, a phrase, or a pattern": "Digite uma palavra, uma frase ou um padrão",
   "Regular expressions here cannot use lookarounds or backreferences": "As expressões regulares aqui não podem usar lookarounds nem retrorreferências",
   "Readstr ignores invisible characters such as soft hyphens and zero-width spaces in articles, so one in a regular expression never matches anything; remove it": "O Readstr ignora nos artigos os caracteres invisíveis, como hifens condicionais e espaços de largura zero, então um desses caracteres em uma expressão regular nunca corresponde a nada; remova-o",
+  "Readstr compares articles in a standard form where “%1” is written differently, so this regular expression can never match it as written; type “%2” instead": "O Readstr compara os artigos em uma forma padrão na qual “%1” é escrito de outro jeito, então esta expressão regular nunca pode corresponder a ele do jeito que está escrita; digite “%2” no lugar",
   "This rule marks new articles read as they arrive. Mark the articles already in the library that it matches read too?": "Esta regra marca os artigos novos como lidos conforme eles chegam. Marcar também como lidos os artigos que já estão na biblioteca e que correspondem a ela?",
   "Rules hide, highlight, or mark read the articles whose title, text, or author match. They stay on this computer and are never synced.": "As regras ocultam, destacam ou marcam como lidos os artigos cujo título, texto ou autor correspondam. Elas ficam neste computador e nunca são sincronizadas.",
   "Undo": "Desfazer",

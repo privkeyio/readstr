@@ -309,6 +309,7 @@
   "This is not a valid regular expression: %1": "Esta não é uma expressão regular válida: %1",
   "Regular expressions here cannot use lookarounds or backreferences": "As expressões regulares aqui não podem usar lookarounds nem referências anteriores",
   "Readstr ignores invisible characters such as soft hyphens and zero-width spaces in articles, so one in a regular expression never matches anything; remove it": "O Readstr ignora nos artigos os caracteres invisíveis, como os hífenes condicionais e os espaços de largura zero, por isso um destes caracteres numa expressão regular nunca corresponde a nada; remova-o",
+  "Readstr compares articles in a standard form where “%1” is written differently, so this regular expression can never match it as written; type “%2” instead": "O Readstr compara os artigos numa forma padrão em que “%1” se escreve de outra maneira, por isso esta expressão regular nunca lhe pode corresponder tal como está escrita; escreva “%2” em vez disso",
   "Cannot save the filter rules: %1": "Não é possível guardar as regras de filtro: %1",
   "Cannot apply the filter rules: %1": "Não é possível aplicar as regras de filtro: %1",
   "Cannot mark the matching articles read: %1": "Não é possível marcar como lidos os artigos correspondentes: %1",

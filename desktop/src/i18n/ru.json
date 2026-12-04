@@ -319,6 +319,7 @@
   "This is not a valid regular expression: %1": "Это неправильное регулярное выражение: %1",
   "Regular expressions here cannot use lookarounds or backreferences": "Регулярные выражения здесь не могут использовать опережающие и ретроспективные проверки или обратные ссылки",
   "Readstr ignores invisible characters such as soft hyphens and zero-width spaces in articles, so one in a regular expression never matches anything; remove it": "Readstr не учитывает в статьях невидимые символы, такие как мягкие переносы и пробелы нулевой ширины, поэтому такой символ в регулярном выражении никогда ничему не соответствует; удалите его",
+  "Readstr compares articles in a standard form where “%1” is written differently, so this regular expression can never match it as written; type “%2” instead": "Readstr сравнивает статьи в стандартной форме, где «%1» записывается иначе, поэтому это регулярное выражение в таком виде никогда ему не соответствует; введите вместо этого «%2»",
   "Cannot save the filter rules: %1": "Не удаётся сохранить правила фильтров: %1",
   "Cannot apply the filter rules: %1": "Не удаётся применить правила фильтрации: %1",
   "Cannot mark the matching articles read: %1": "Не удаётся отметить подходящие статьи прочитанными: %1",

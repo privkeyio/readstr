@@ -3129,8 +3129,8 @@ QString Backend::filterProblem(const QString &type, const QString &pattern) cons
     const auto matchType = KeywordFilter::typeFrom(type);
     if (!matchType)
         return tr("Pick how the pattern is matched");
-    QString detail;
-    switch (KeywordFilter::check(*matchType, pattern, &detail)) {
+    QString detail, instead;
+    switch (KeywordFilter::check(*matchType, pattern, &detail, &instead)) {
     case KeywordFilter::Problem::None: return {};
     case KeywordFilter::Problem::Empty: return tr("Enter a word, a phrase, or a pattern");
     case KeywordFilter::Problem::TooLong:
@@ -3140,6 +3140,8 @@ QString Backend::filterProblem(const QString &type, const QString &pattern) cons
         return tr("Regular expressions here cannot use lookarounds or backreferences");
     case KeywordFilter::Problem::Invisible:
         return tr("Readstr ignores invisible characters such as soft hyphens and zero-width spaces in articles, so one in a regular expression never matches anything; remove it");
+    case KeywordFilter::Problem::NotNormalized:
+        return tr("Readstr compares articles in a standard form where “%1” is written differently, so this regular expression can never match it as written; type “%2” instead").arg(detail, instead);
     }
     return {};
 }
