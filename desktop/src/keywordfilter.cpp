@@ -255,6 +255,10 @@ struct Form {
     // Whether it holds a character of a supplementary composition.
     bool supplementary = false;
     qsizetype weight = 0;
+    // Whether it is a symbol kept apart from a word beside it by a space
+    // (matchingForm()), and whether what it is read as starts or ends with
+    // a word character.
+    bool padded = false, startsWord = false, endsWord = false;
 };
 
 // What matchingForm() knows of Unicode, built once from Qt's own tables.
@@ -375,9 +379,10 @@ const Tables &normalizationTables() {
         for (const char32_t point : std::as_const(decomposable)) {
             const QString text = single(point);
             QString emitted = text;
+            bool word = false;
             if (!isWordCharacter(point)) {
                 const QString compatible = text.normalized(QString::NormalizationForm_KC);
-                bool word = false, mark = false;
+                bool mark = false;
                 QString kept;
                 for (const uint part : compatible.toUcs4()) {
                     if (QChar::isMark(part)) {
@@ -388,12 +393,16 @@ const Tables &normalizationTables() {
                     kept += single(part);
                 }
                 if (word || mark)
-                    emitted = word ? QLatin1Char(' ') + kept + QLatin1Char(' ') : kept;
+                    emitted = kept;
             }
             Form form = describe(emitted, tables.supplementary);
             form.decomposed = text.normalized(QString::NormalizationForm_KD);
             if (emitted != text)
                 form.replacement = emitted;
+            form.padded = word;
+            const QList<uint> points = emitted.toUcs4();
+            form.startsWord = !points.isEmpty() && isWordCharacter(points.first());
+            form.endsWord = !points.isEmpty() && isWordCharacter(points.last());
             tables.forms.insert(point, form);
         }
         return tables;
@@ -518,12 +527,18 @@ QString matchingForm(QString text) {
     //   acute, which counts as a letter, before "crypto", so a Word rule for
     //   "acme", "5", or "crypto", or a search for "acme", would no longer
     //   find a word it did before. Such a character is read as its NFKC
-    //   without the combining marks, between spaces when a letter, digit,
-    //   or underscore is left: "Acme™" as "Acme TM ", "´crypto" as
-    //   " crypto". A pattern is read the same way, so Contains "Acme™"
-    //   still finds "Acme™". A space separator is not changed by this: a
-    //   no-break space is one plain space, as in NFKC, so "foo bar" still
-    //   finds it.
+    //   without the combining marks: "´crypto" as " crypto". When a letter,
+    //   digit, or underscore is left, a space parts it from a word
+    //   character right before or after it, a combining mark after it
+    //   included, which would otherwise join its last letter, and nowhere
+    //   else: "Acme™" as "Acme TM", "Acme ™ x" as "Acme TM x", "™" as "TM",
+    //   "™™" as "TM TM". So a Word rule for "™" finds "Acme™", and a phrase
+    //   written with the symbol or with its letters finds either. A pattern
+    //   is read the same way, so Contains "Acme™" still finds "Acme™". The
+    //   space is added only beside what this adds, which reading the result
+    //   again never does, so the result is still its own form. A space
+    //   separator is not changed by this: a no-break space is one plain
+    //   space, as in NFKC, so "foo bar" still finds it.
     //
     // What is left alone shares its data.
     QString result, batch;
@@ -554,6 +569,9 @@ QString matchingForm(QString text) {
     char32_t last = 0;
     bool started = false;
     int nonStarters = 0;
+    // Whether what was last added ends with a word character, and whether
+    // it is a symbol that a word character after it would join.
+    bool wordBefore = false, symbolBefore = false;
     for (qsizetype i = 0, width = 0; i < text.size(); i += width) {
         const char32_t point = pointAt(text, i, &width);
         Form plain;
@@ -567,11 +585,24 @@ QString matchingForm(QString text) {
             plain.nonStartersOnly = nonStarter;
             plain.supplementary = point >= tables.lowestSupplementary && tables.supplementary.contains(point);
             plain.weight = width;
+            plain.startsWord = plain.endsWord = isWordCharacter(point);
         }
         if (form->weight == 0)
             continue;
-        if (form->leading > 0 && nonStarters + form->leading > maxNonStarters)
+        // A space parts a symbol from a word character on either side of it,
+        // a combining mark after it included, and starts a new run of
+        // non-starters. It is a starter that joins nothing, so a piece can
+        // end before it.
+        const bool space = (symbolBefore && form->startsWord) || (form->padded && wordBefore);
+        if (form->leading > 0 && (space ? 0 : nonStarters) + form->leading > maxNonStarters)
             continue;
+        if (space) {
+            endPiece();
+            batch += QLatin1Char(' ');
+            ++pieceWeight;
+            last = U' ';
+            nonStarters = 0;
+        }
         nonStarters = form->nonStartersOnly ? nonStarters + form->leading : form->trailing;
         if (started && form->leading == 0
             && !(tables.joiningStarters.contains(form->first) && tables.joins.contains(pairKey(last, form->first))))
@@ -584,6 +615,8 @@ QString matchingForm(QString text) {
         pieceSupplementary = pieceSupplementary || form->supplementary;
         last = form->last;
         started = true;
+        wordBefore = form->endsWord;
+        symbolBefore = form->padded;
     }
     endPiece();
     flush();
@@ -628,8 +661,23 @@ namespace {
 // is shown as written, with its code points, as some are hard to tell from
 // others ("ﬁ" and "fi", a full-width letter, "µ" and "μ") or invisible
 // apart (a combining accent); a space, of which there are many widths, by
-// its code points alone.
-QString firstChanged(const QString &text) {
+// its code points alone. `instead` gets what to type in its place, its
+// matchingForm() without the spaces around it, as it is, or by its code
+// points alone when it is a space.
+QString firstChanged(const QString &text, QString *instead) {
+    const auto show = [](const QString &shown, bool codesToo) {
+        QStringList codes;
+        bool spaces = true;
+        for (const uint part : shown.toUcs4()) {
+            const QString hex = QString::number(part, 16).toUpper();
+            codes << QStringLiteral("U+") + hex.rightJustified(4, QLatin1Char('0'));
+            spaces = spaces && QChar::isSpace(part);
+        }
+        const QString code = codes.join(QLatin1Char(' '));
+        if (spaces)
+            return code;
+        return codesToo ? QStringLiteral("%1 (%2)").arg(shown, code) : shown;
+    };
     qsizetype starter = 0;
     for (qsizetype i = 0, width = 0; i < text.size(); i += width) {
         const char32_t point = pointAt(text, i, &width);
@@ -641,21 +689,17 @@ QString firstChanged(const QString &text) {
             continue;
         const QString alone = text.mid(i, width);
         const QString shown = matchingForm(alone) != alone ? alone : text.mid(before, i + width - before);
-        QStringList codes;
-        bool spaces = true;
-        for (const uint part : shown.toUcs4()) {
-            const QString hex = QString::number(part, 16).toUpper();
-            codes << QStringLiteral("U+") + hex.rightJustified(4, QLatin1Char('0'));
-            spaces = spaces && QChar::isSpace(part);
+        if (instead) {
+            const QString form = matchingForm(shown), trimmed = form.trimmed();
+            *instead = show(trimmed.isEmpty() ? form : trimmed, false);
         }
-        const QString code = codes.join(QLatin1Char(' '));
-        return spaces ? code : QStringLiteral("%1 (%2)").arg(shown, code);
+        return show(shown, true);
     }
     return {};
 }
 }
 
-Problem check(Type type, const QString &pattern, QString *detail) {
+Problem check(Type type, const QString &pattern, QString *detail, QString *instead) {
     // A rule of invisible characters only would be skipped (Rules), and a
     // regular expression with one, matched against text without any, would
     // miss what it was written for, so neither is written; saved ones stay
@@ -691,8 +735,9 @@ Problem check(Type type, const QString &pattern, QString *detail) {
         return Problem::Invisible;
     if (matchingForm(visible) == visible)
         return Problem::None;
+    const QString shown = firstChanged(visible, instead);
     if (detail)
-        *detail = firstChanged(visible);
+        *detail = shown;
     return Problem::NotNormalized;
 }
 

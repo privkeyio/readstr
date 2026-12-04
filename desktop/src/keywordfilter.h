@@ -67,8 +67,9 @@ enum class Problem { None, Empty, TooLong, Invalid, Unsupported, Invisible, NotN
 // Whether a pattern can be written now. `detail` gets RE2's reason for an
 // Invalid pattern, and the first character matchingForm() changes, with its
 // code points ("™ (U+2122)", or "U+00A0" for a space), for a NotNormalized
-// one.
-Problem check(Type type, const QString &pattern, QString *detail = nullptr);
+// one; `instead` then gets what to write in its place, as the text reads it
+// ("TM", or "U+0020" for a space).
+Problem check(Type type, const QString &pattern, QString *detail = nullptr, QString *instead = nullptr);
 // Whether a saved pattern can still be kept: check() without its refusals of
 // invisible characters and of characters NFKC changes, which came after
 // rules holding one could be saved. Such a rule is loaded and saved back as
@@ -106,9 +107,8 @@ QString wellFormed(const QString &text);
 // and matchingForm() drop: Unicode's Default_Ignorable_Code_Point, the
 // characters a reader draws as nothing (soft hyphens, zero-width spaces and
 // joiners, the word joiner, byte order marks, bidirectional and other format
-// controls,
-// variation selectors, tag characters, and the code points Unicode keeps
-// for more of them), but for the four Hangul fillers (U+115F, U+1160,
+// controls, variation selectors, tag characters, and the code points Unicode
+// keeps for more of them), but for the four Hangul fillers (U+115F, U+1160,
 // U+3164, U+FFA0), which Qt draws as a blank as wide as a syllable, so a
 // reader sees the gap one leaves between two words.
 bool isInvisible(char32_t point);
@@ -137,16 +137,19 @@ QString withoutInvisibles(QString text);
 // Turkish dotted and dotless i, and "ß" against "ss" all stay as they are,
 // so text a reader takes for the same can still differ here. Two changes
 // make it a form for matching rather than NFKC itself: a symbol whose NFKC
-// holds letters or digits is read as them between spaces ("Acme™" as
-// "Acme TM "), so they do not join the word beside it, and a run of more
-// than 30 combining marks loses the rest, counted in the order the feed wrote
-// them, so two runs that differ only in that order can read differently past
-// 30 (matchingForm() in the .cpp says why). A space becomes a plain one only
+// holds letters or digits is read as them, with a space between them and a
+// word character (or a combining mark after them) right beside them, and no
+// space elsewhere ("Acme™" as "Acme TM", "Acme ™ x" as "Acme TM x", "™" as
+// "TM"), so they do not join the word beside it; and a run of more than 30
+// combining marks loses the rest, counted in the order the feed wrote them,
+// so two runs that differ only in that order can read differently past 30
+// (matchingForm() in the .cpp says why). A space becomes a plain one only
 // where NFKC makes it so (U+1680, the Ogham space mark, stays). The
 // invisible characters go first, as one between a letter and its accent
 // (U+034F, the combining grapheme joiner) would keep NFKC from joining
-// them. Nothing after makes one, and the result read again is itself. Its length can differ from the text's; text it leaves alone comes
-// back sharing its data. Its time grows linearly with the text's length.
+// them. Nothing after makes one, and the result read again is itself. Its
+// length can differ from the text's; text it leaves alone comes back
+// sharing its data. Its time grows linearly with the text's length.
 // Displayed and stored text keeps its own form.
 QString matchingForm(QString text);
 // A word or phrase someone typed, as it is looked for: its matchingForm(),
@@ -154,7 +157,9 @@ QString matchingForm(QString text);
 // invisible characters, held something else ("´", which NFKC writes as a
 // space and an accent). Such a word, like one of invisible characters only,
 // is no text to look for, and would otherwise match every article, or every
-// one with a space in it. A pattern of spaces only is looked for as typed.
+// one with a space in it. A pattern of spaces only stays valid, and is
+// looked for in its matchingForm() like any other: a no-break space as a
+// plain one.
 QString matchingPattern(const QString &pattern);
 
 // What the rules make of one article. A hide wins over everything and ends
