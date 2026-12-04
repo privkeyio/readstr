@@ -673,9 +673,11 @@ public:
     // as it may still be being typed, unless its last word is a single letter
     // or digit (of a script that separates words with spaces).
     // An unpaired surrogate becomes U+FFFD. Empty when no term is left. Input
-    // past maxQueryLength characters, counted without the invisible
-    // characters it drops (KeywordFilter::withoutInvisibles()), or past
-    // maxQueryTerms terms is ignored.
+    // past maxQueryLength characters, counted in the form the query is
+    // matched in (KeywordFilter::matchingForm()), without the invisible
+    // characters it drops and in NFKC, or past maxQueryTerms terms is
+    // ignored, as is all past four times maxQueryLength UTF-16 units without
+    // the invisible characters, which is never normalized.
     static QString matchExpression(const QString &query);
     static constexpr int maxQueryLength = 256;
     static constexpr int maxQueryTerms = 16;
@@ -734,11 +736,11 @@ private:
     // Migration 15's work: decodes the Latin-1 entities that an older
     // readstr left as written in stored titles, summaries, and authors.
     bool decodeStoredLatin1Entities();
-    // Migration 17's work: works out again the filter flags of every article
-    // now that the rules ignore invisible characters
-    // (KeywordFilter::isInvisible()), soft hyphens among them, and writes
-    // those that differ from what is stored. Only filter_flags is written.
-    bool refilterInvisibleCharacterItems();
+    // Migration 18's work: works out again the filter flags of every article
+    // now that the rules read text in KeywordFilter::matchingForm(), in NFKC
+    // and without its invisible characters, and writes those that differ
+    // from what is stored. Only filter_flags is written.
+    bool refilterEveryItem();
     // The rules as saved, compiled once for as long as they stay the same.
     const KeywordFilter::Rules *compiledFilterRules();
     // The filter rules as kept, one JSON text each, in order.

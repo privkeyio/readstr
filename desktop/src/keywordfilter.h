@@ -56,21 +56,26 @@ constexpr int maxRegexSubject = 64 * 1024;
 // Why a pattern cannot be used: a regular expression RE2 cannot compile is
 // Invalid, or Unsupported when it uses a lookaround or a backreference,
 // which RE2 never has because they are what lets a pattern backtrack
-// without end. A word or phrase made of invisible characters only is Empty,
-// as it is matched without them (withoutInvisibles()). A regular expression
-// with an invisible character in it is Invisible: it is matched as written,
-// against text that never holds one.
-enum class Problem { None, Empty, TooLong, Invalid, Unsupported, Invisible };
+// without end. A word or phrase made of invisible characters only, or of
+// symbols read as spaces only, is Empty, as it is matched in its
+// matchingPattern(). A regular expression with an invisible character in it
+// is Invisible: it is matched as written, against text that never holds
+// one. One that holds a character the text is never matched in, as
+// matchingForm() changes it (a ligature, a full-width letter, a decomposed
+// accent, a no-break space), is NotNormalized, for the same reason.
+enum class Problem { None, Empty, TooLong, Invalid, Unsupported, Invisible, NotNormalized };
 // Whether a pattern can be written now. `detail` gets RE2's reason for an
-// Invalid pattern.
+// Invalid pattern, and the first character matchingForm() changes, with its
+// code points ("™ (U+2122)", or "U+00A0" for a space), for a NotNormalized
+// one.
 Problem check(Type type, const QString &pattern, QString *detail = nullptr);
 // Whether a saved pattern can still be kept: check() without its refusals of
-// invisible characters, which came after rules holding one could be saved.
-// Such a rule is loaded and saved back as the user wrote it rather than
-// dropped, so it stays in the list for them to see and edit; the rules skip
-// one made of invisible characters only, and a regular expression with one
-// matches only where the character in it is optional. fromJson(), Rules,
-// and saving a whole list read rules this way.
+// invisible characters and of characters NFKC changes, which came after
+// rules holding one could be saved. Such a rule is loaded and saved back as
+// the user wrote it rather than dropped, so it stays in the list for them to
+// see and edit; the rules skip one made of invisible characters only, and a
+// regular expression with one matches only where the character in it is
+// optional. fromJson(), Rules, and saving a whole list read rules this way.
 Problem checkSaved(Type type, const QString &pattern, QString *detail = nullptr);
 
 QString targetName(Target target);
@@ -98,26 +103,59 @@ QString flagsKey(const QList<Rule> &rules);
 // when it arrives and when it is read back from the library.
 QString wellFormed(const QString &text);
 // Whether `point` is one of the invisible characters withoutInvisibles()
-// drops: Unicode's Default_Ignorable_Code_Point, the characters a reader
-// draws as nothing (soft hyphens, zero-width spaces and joiners, the word
-// joiner, byte order marks, bidirectional and other format controls,
+// and matchingForm() drop: Unicode's Default_Ignorable_Code_Point, the
+// characters a reader draws as nothing (soft hyphens, zero-width spaces and
+// joiners, the word joiner, byte order marks, bidirectional and other format
+// controls,
 // variation selectors, tag characters, and the code points Unicode keeps
 // for more of them), but for the four Hangul fillers (U+115F, U+1160,
 // U+3164, U+FFA0), which Qt draws as a blank as wide as a syllable, so a
 // reader sees the gap one leaves between two words.
 bool isInvisible(char32_t point);
-// Text as it is matched against what a reader types: without the invisible
-// characters (isInvisible()), so the reader shows "co&shy;operate" as
-// "cooperate", and "cry&#8203;pto" as "crypto". The search index's tokenizer
-// would part the word at one, and neither a saved view's words nor a filter
-// rule's pattern would be found across one, so a feed could keep an article
-// from every rule while it reads the same as one they catch. Both sides of
-// each comparison, the text and what is looked for, lose them. A surrogate
-// pair is dropped whole or kept whole, never halved, and a lone surrogate is
-// made U+FFFD first (wellFormed()), so two lone halves never join into a
-// character no one wrote; the result holds none of these characters, and
-// dropping them again changes nothing. Displayed and stored text keeps them.
+// `text` without the invisible characters (isInvisible()), so the reader
+// shows "co&shy;operate" as "cooperate", and "cry&#8203;pto" as "crypto". The
+// search index's tokenizer would part the word at one, and neither a saved
+// view's words nor a filter rule's pattern would be found across one, so a
+// feed could keep an article from every rule while it reads the same as one
+// they catch. A surrogate pair is dropped whole or kept whole, never halved,
+// and a lone surrogate is made U+FFFD first (wellFormed()), so two lone
+// halves never join into a character no one wrote; the result holds none of
+// these characters, and dropping them again changes nothing. Text with none
+// of them comes back sharing its data. Text is matched in matchingForm(),
+// which does this first; check() asks this alone whether a pattern holds one.
 QString withoutInvisibles(QString text);
+// Text as it is matched against what a reader types, by the filter rules,
+// the search, and a saved view's words, on both sides of each comparison:
+// the text and what is looked for. It is withoutInvisibles(), then Unicode's
+// NFKC, so the forms Unicode counts as the same text match alike however a
+// feed wrote them: "cafe" and a combining acute (U+0301) as "café", the
+// ligature in "proﬁt" as "fi", full-width "ｃｒｙｐｔｏ" as "crypto", a no-break
+// space as a space. NFKC also writes superscripts as digits ("x²" is "x2"),
+// "½" as "1⁄2", and "µ" as the Greek mu. It folds no more than that: letters
+// of other scripts that only look alike (a Cyrillic "а" or a Greek omicron
+// for an "o"), small capitals ("ᴄʀʏᴘᴛᴏ"), curly quotes and dashes, the
+// Turkish dotted and dotless i, and "ß" against "ss" all stay as they are,
+// so text a reader takes for the same can still differ here. Two changes
+// make it a form for matching rather than NFKC itself: a symbol whose NFKC
+// holds letters or digits is read as them between spaces ("Acme™" as
+// "Acme TM "), so they do not join the word beside it, and a run of more
+// than 30 combining marks loses the rest, counted in the order the feed wrote
+// them, so two runs that differ only in that order can read differently past
+// 30 (matchingForm() in the .cpp says why). A space becomes a plain one only
+// where NFKC makes it so (U+1680, the Ogham space mark, stays). The
+// invisible characters go first, as one between a letter and its accent
+// (U+034F, the combining grapheme joiner) would keep NFKC from joining
+// them. Nothing after makes one, and the result read again is itself. Its length can differ from the text's; text it leaves alone comes
+// back sharing its data. Its time grows linearly with the text's length.
+// Displayed and stored text keeps its own form.
+QString matchingForm(QString text);
+// A word or phrase someone typed, as it is looked for: its matchingForm(),
+// or nothing when that holds only spaces while what was typed, without its
+// invisible characters, held something else ("´", which NFKC writes as a
+// space and an accent). Such a word, like one of invisible characters only,
+// is no text to look for, and would otherwise match every article, or every
+// one with a space in it. A pattern of spaces only is looked for as typed.
+QString matchingPattern(const QString &pattern);
 
 // What the rules make of one article. A hide wins over everything and ends
 // the evaluation; mark-read and highlight add up.
@@ -142,8 +180,7 @@ public:
     bool needsContent() const { return m_needsContent; }
     // A rule for "any" matches when the title, the text, or the author
     // does, each read on its own. `content` is the article's plain text.
-    // Each field is read without its invisible characters
-    // (withoutInvisibles()).
+    // Each field is read in its matchingForm().
     Outcome evaluate(const QString &title, const QString &content, const QString &author) const;
     // The same, with the text made by `content` only once a rule reaches
     // it, and at most once.

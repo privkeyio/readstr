@@ -3140,6 +3140,8 @@ QString Backend::filterProblem(const QString &type, const QString &pattern) cons
         return tr("Regular expressions here cannot use lookarounds or backreferences");
     case KeywordFilter::Problem::Invisible:
         return tr("Readstr ignores invisible characters such as soft hyphens and zero-width spaces in articles, so one in a regular expression never matches anything; remove it");
+    case KeywordFilter::Problem::NotNormalized:
+        return tr("Readstr compares articles in a standard form where “%1” is written differently, so this regular expression can never match it as written; type it plainly or use an escape").arg(detail);
     }
     return {};
 }

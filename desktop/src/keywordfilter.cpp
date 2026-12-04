@@ -5,8 +5,13 @@
 #include <QJsonDocument>
 #include <QRandomGenerator>
 
+#include <QHash>
+#include <QSet>
+#include <QStringList>
+
 #include <re2/re2.h>
 
+#include <algorithm>
 #include <string>
 #include <string_view>
 
@@ -91,10 +96,11 @@ std::optional<Enum> fromName(const QString &name, std::initializer_list<std::pai
 }
 
 // One field of an article, made, normalized, and encoded only when a rule
-// first reads it, and then once for all the rules. It is read without its
-// invisible characters, as the search and saved views read it, so a rule
-// finds "cryp&shy;to" and "cry&#8203;pto" where the reader shows "crypto"; a
-// regular expression too. withoutInvisibles() replaces lone surrogates
+// first reads it, and then once for all the rules. It is read in its
+// matchingForm(), as the search and saved views read it, so a rule finds
+// "cryp&shy;to" and "cry&#8203;pto" where the reader shows "crypto", and
+// "proﬁt", or "cafe" and a combining acute, where it shows "profit" or
+// "café"; a regular expression too. matchingForm() replaces lone surrogates
 // first, so dropping a character between two of them cannot join them into
 // one.
 class Subject {
@@ -103,16 +109,24 @@ public:
 
     const QString &text() {
         if (!m_made) {
-            m_text = withoutInvisibles(m_make());
+            m_text = matchingForm(m_make());
             m_made = true;
         }
         return m_text;
     }
     // The first maxRegexSubject bytes of the text, for a regular
-    // expression, never ending inside a character.
+    // expression, never ending inside a character. Only as many UTF-16
+    // units are encoded as could fill them, each being one byte at least,
+    // so a long text is never encoded whole to be cut. A pair parted there
+    // loses its high half, as the cut below would drop the character
+    // anyway: the text is well formed, so what is encoded is the start of
+    // its UTF-8, and is cut where the whole would be.
     std::string_view bytes() {
         if (!m_encoded) {
-            const QByteArray encoded = text().toUtf8();
+            QStringView prefix = QStringView(text()).left(maxRegexSubject);
+            if (!prefix.isEmpty() && prefix.back().isHighSurrogate())
+                prefix.chop(1);
+            const QByteArray encoded = prefix.toUtf8();
             m_utf8.assign(encoded.constData(), size_t(encoded.size()));
             m_encoded = true;
         }
@@ -195,6 +209,399 @@ QString withoutInvisibles(QString text) {
     return text;
 }
 
+namespace {
+// UAX #15's Stream-Safe Text Format allows no more than this many
+// non-starters (characters of a canonical combining class other than 0) in
+// a row, counted in the text's NFKD.
+constexpr int maxNonStarters = 30;
+// About as many UTF-16 units of NFKD as one QString::normalized() call is
+// given. Qt's normalization inserts each decomposition, and removes each
+// character it composes, in place, so its time grows with the square of
+// what it changes in one call: 40,000 U+FDFA, each 18 letters and spaces
+// in NFKC, took 6 seconds whole. Bounded calls keep the whole linear.
+constexpr qsizetype normalizeBatch = 256;
+// A piece is given to Qt only while it stays within this. Unicode has no
+// piece that grows past it without a supplementary character, which goes
+// to compose() anyway; one that did would go there too, rather than make a
+// call without a bound.
+constexpr qsizetype maxQtPiece = 4 * normalizeBatch;
+
+quint64 pairKey(char32_t first, char32_t second) {
+    return (quint64(first) << 32) | second;
+}
+
+char32_t pointAt(const QString &text, qsizetype i, qsizetype *width) {
+    const QChar high = text.at(i);
+    if (high.isHighSurrogate() && i + 1 < text.size() && text.at(i + 1).isLowSurrogate()) {
+        *width = 2;
+        return QChar::surrogateToUcs4(high, text.at(i + 1));
+    }
+    *width = 1;
+    return high.unicode();
+}
+
+// What one code point is to matchingForm(), in its NFKD.
+struct Form {
+    // The text it is matched as, when that is not its NFKC: see
+    // matchingForm() for the symbols that have one. Null for the others.
+    QString replacement;
+    // Its own NFKD, for compose().
+    QString decomposed;
+    char32_t first = 0, last = 0;
+    // The non-starters it starts and ends with, and whether it is nothing
+    // else.
+    int leading = 0, trailing = 0;
+    bool nonStartersOnly = false;
+    // Whether it holds a character of a supplementary composition.
+    bool supplementary = false;
+    qsizetype weight = 0;
+};
+
+// What matchingForm() knows of Unicode, built once from Qt's own tables.
+struct Tables {
+    // Every code point with a decomposition.
+    QHash<char32_t, Form> forms;
+    // The primary composites, by their two parts; Hangul is worked out.
+    QHash<quint64, char32_t> composites;
+    // The starters that are the second part of a composite, and each of
+    // them paired with the code point the first part's NFD ends with.
+    QSet<char32_t> joiningStarters;
+    QSet<quint64> joins;
+    // The code points of the compositions Qt gets wrong (matchingForm()):
+    // the first one of each first part's NFD, and each supplementary second
+    // part. None is below the lowest.
+    QSet<char32_t> supplementary;
+    char32_t lowestSupplementary = QChar::LastValidCodePoint + 1;
+};
+
+bool isHangulLeading(char32_t c) { return c >= 0x1100 && c <= 0x1112; }
+bool isHangulVowel(char32_t c) { return c >= 0x1161 && c <= 0x1175; }
+bool isHangulTrailing(char32_t c) { return c >= 0x11A8 && c <= 0x11C2; }
+bool isHangulSyllable(char32_t c) { return c >= 0xAC00 && c <= 0xD7A3; }
+
+// `emitted`, which a code point is read as, measured in its NFKD.
+Form describe(const QString &emitted, const QSet<char32_t> &supplementary) {
+    Form form;
+    const QString decomposed = emitted.normalized(QString::NormalizationForm_KD);
+    const QList<uint> points = decomposed.toUcs4();
+    form.weight = decomposed.size();
+    if (points.isEmpty())
+        return form;
+    form.first = points.first();
+    form.last = points.last();
+    while (form.leading < points.size() && QChar::combiningClass(points.at(form.leading)) != 0)
+        ++form.leading;
+    form.nonStartersOnly = form.leading == points.size();
+    while (form.trailing < points.size() && QChar::combiningClass(points.at(points.size() - 1 - form.trailing)) != 0)
+        ++form.trailing;
+    form.supplementary = std::any_of(points.begin(), points.end(),
+                                     [&](uint point) { return supplementary.contains(point); });
+    return form;
+}
+
+const Tables &normalizationTables() {
+    static const Tables built = [] {
+        Tables tables;
+        const auto single = [](char32_t point) { return QString::fromUcs4(&point, 1); };
+        struct Pair {
+            char32_t composite, first, second;
+        };
+        QList<Pair> pairs;
+        QList<char32_t> decomposable;
+        for (char32_t point = 0; point <= QChar::LastValidCodePoint; ++point) {
+            const QChar::Decomposition tag = QChar::decompositionTag(point);
+            if (tag == QChar::NoDecomposition)
+                continue;
+            decomposable << point;
+            if (tag != QChar::Canonical || isHangulSyllable(point))
+                continue;
+            const QList<uint> parts = QChar::decomposition(point).toUcs4();
+            if (parts.size() == 2)
+                pairs << Pair{point, parts.at(0), parts.at(1)};
+        }
+        // Which pairs compose: not those whose first part is a non-starter,
+        // nor those Unicode excludes, which Qt's NFC takes apart where it
+        // keeps a composite that composes as it is. Qt's slip after a
+        // supplementary composition (see matchingForm()) makes it take
+        // apart U+16126, whose first part U+16121 is itself composed, and
+        // keep apart U+105D2 U+0307 given alone; so a supplementary
+        // composite with a composed first part composes when that part
+        // does, as no composite Unicode excludes is made of a supplementary
+        // one that composes.
+        QHash<char32_t, bool> composes;
+        for (const Pair &pair : std::as_const(pairs)) {
+            const QString composite = single(pair.composite);
+            if (QChar::combiningClass(composite.normalized(QString::NormalizationForm_D).toUcs4().first()) != 0)
+                composes.insert(pair.composite, false);
+            else if (pair.composite <= 0xFFFF || QChar::decompositionTag(pair.first) == QChar::NoDecomposition)
+                composes.insert(pair.composite, composite.normalized(QString::NormalizationForm_C) == composite);
+        }
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (const Pair &pair : std::as_const(pairs))
+                if (!composes.contains(pair.composite) && composes.contains(pair.first)) {
+                    composes.insert(pair.composite, composes.value(pair.first));
+                    changed = true;
+                }
+        }
+        for (const Pair &pair : std::as_const(pairs)) {
+            if (composes.value(pair.composite))
+                tables.composites.insert(pairKey(pair.first, pair.second), pair.composite);
+            // Every pair, composing or not, so a split is never made where
+            // one might join.
+            const QList<uint> firstPoints = single(pair.first).normalized(QString::NormalizationForm_D).toUcs4();
+            if (QChar::combiningClass(pair.second) == 0) {
+                tables.joiningStarters.insert(pair.second);
+                tables.joins.insert(pairKey(firstPoints.last(), pair.second));
+            }
+            if (pair.composite > 0xFFFF || pair.first > 0xFFFF || pair.second > 0xFFFF) {
+                tables.supplementary.insert(firstPoints.first());
+                if (pair.second > 0xFFFF)
+                    tables.supplementary.insert(pair.second);
+            }
+        }
+        for (const char32_t point : std::as_const(tables.supplementary))
+            tables.lowestSupplementary = std::min(tables.lowestSupplementary, point);
+        for (char32_t leading = 0x1100; leading <= 0x1112; ++leading)
+            for (char32_t vowel = 0x1161; vowel <= 0x1175; ++vowel)
+                tables.joins.insert(pairKey(leading, vowel));
+        for (char32_t vowel = 0x1161; vowel <= 0x1175; ++vowel) {
+            tables.joiningStarters.insert(vowel);
+            for (char32_t trailing = 0x11A8; trailing <= 0x11C2; ++trailing)
+                tables.joins.insert(pairKey(vowel, trailing));
+        }
+        for (char32_t trailing = 0x11A8; trailing <= 0x11C2; ++trailing)
+            tables.joiningStarters.insert(trailing);
+        for (const char32_t point : std::as_const(decomposable)) {
+            const QString text = single(point);
+            QString emitted = text;
+            if (!isWordCharacter(point)) {
+                const QString compatible = text.normalized(QString::NormalizationForm_KC);
+                bool word = false, mark = false;
+                QString kept;
+                for (const uint part : compatible.toUcs4()) {
+                    if (QChar::isMark(part)) {
+                        mark = true;
+                        continue;
+                    }
+                    word = word || isWordCharacter(part);
+                    kept += single(part);
+                }
+                if (word || mark)
+                    emitted = word ? QLatin1Char(' ') + kept + QLatin1Char(' ') : kept;
+            }
+            Form form = describe(emitted, tables.supplementary);
+            form.decomposed = text.normalized(QString::NormalizationForm_KD);
+            if (emitted != text)
+                form.replacement = emitted;
+            tables.forms.insert(point, form);
+        }
+        return tables;
+    }();
+    return built;
+}
+
+char32_t composite(const Tables &tables, char32_t first, char32_t second) {
+    if (isHangulLeading(first) && isHangulVowel(second))
+        return 0xAC00 + ((first - 0x1100) * 21 + (second - 0x1161)) * 28;
+    if (isHangulSyllable(first) && (first - 0xAC00) % 28 == 0 && isHangulTrailing(second))
+        return first + (second - 0x11A7);
+    return tables.composites.value(pairKey(first, second), 0);
+}
+
+// NFKC of a piece, worked out here rather than by Qt: its NFKD from the
+// tables, each run of non-starters put in canonical order, and Unicode's
+// canonical composition. Linear, as no run is longer than maxNonStarters.
+QString compose(const Tables &tables, const QString &piece) {
+    QList<char32_t> points;
+    points.reserve(piece.size());
+    for (qsizetype i = 0, width = 0; i < piece.size(); i += width) {
+        const char32_t point = pointAt(piece, i, &width);
+        const auto form = tables.forms.constFind(point);
+        if (form == tables.forms.cend()) {
+            points << point;
+            continue;
+        }
+        // The piece holds a replacement already, in place of what it
+        // replaces, so each code point here is decomposed as itself.
+        for (const uint part : form->decomposed.toUcs4())
+            points << part;
+    }
+    const auto byClass = [](char32_t a, char32_t b) { return QChar::combiningClass(a) < QChar::combiningClass(b); };
+    for (qsizetype i = 0; i < points.size();) {
+        if (QChar::combiningClass(points.at(i)) == 0) {
+            ++i;
+            continue;
+        }
+        qsizetype end = i;
+        while (end < points.size() && QChar::combiningClass(points.at(end)) != 0)
+            ++end;
+        std::stable_sort(points.begin() + i, points.begin() + end, byClass);
+        i = end;
+    }
+    QList<char32_t> composed;
+    composed.reserve(points.size());
+    qsizetype starter = -1;
+    int lastClass = 0;
+    for (const char32_t point : std::as_const(points)) {
+        const int pointClass = QChar::combiningClass(point);
+        // Blocked by anything between it and the starter but a non-starter
+        // of a lower class.
+        if (starter >= 0 && (composed.size() - 1 == starter || (lastClass != 0 && lastClass < pointClass))) {
+            if (const char32_t joined = composite(tables, composed.at(starter), point)) {
+                composed[starter] = joined;
+                continue;
+            }
+        }
+        if (pointClass == 0)
+            starter = composed.size();
+        lastClass = pointClass;
+        composed << point;
+    }
+    return QString::fromUcs4(composed.constData(), composed.size());
+}
+}
+
+QString matchingForm(QString text) {
+    // NFKC rather than NFC, so a ligature, a full-width letter, or a
+    // no-break space, which read as the plain letters and space, match them
+    // too; a feed could otherwise write "proﬁt" to keep an article from a
+    // rule for "profit". Case is left as it is: each comparison folds it, or
+    // not, on its own.
+    text = withoutInvisibles(std::move(text));
+    // Nothing below U+00A0 has a decomposition or a combining class, or
+    // joins a character before it.
+    if (std::all_of(text.cbegin(), text.cend(), [](QChar c) { return c.unicode() < 0xA0; }))
+        return text;
+    const Tables &tables = normalizationTables();
+    // Qt's QString::normalized() takes time that grows with the square of
+    // what it changes (normalizeBatch), so the text is normalized in pieces,
+    // each starting where NFKC of the whole is NFKC of the text before it
+    // followed by NFKC of the text after: before a code point whose NFKD
+    // starts with a starter that cannot compose with the code point before.
+    // Decomposition is of one code point at a time. Canonical reordering
+    // moves only non-starters, and never past a starter. And a starter
+    // composes only with the starter right before it, as anything between
+    // them blocks it (the Unicode Standard's D115), or with the composite
+    // that starter ends, whose NFD ends with it; so one that is no
+    // composite's second part, or none whose first part's NFD ends with the
+    // code point before (Tables::joins), joins nothing before it, and
+    // nothing after it can reach past it, as it stays a starter between
+    // them. That is most starters: only a Hangul vowel or final after the
+    // jamo before it, and the second part of a few composites (vowel signs
+    // of Indic scripts, Tibetan subjoined letters, and the supplementary
+    // ones), are kept with what comes before. Consecutive pieces are then
+    // given to Qt together, up to normalizeBatch units of NFKD at a time.
+    //
+    // Qt 6's NFC skips a UTF-16 unit after each composition with a
+    // supplementary character in it (U+11131 U+11127 to U+1112E), so the
+    // character after it is left apart ("é" stays "e" and U+0301, and
+    // Contains "été" is no longer found), composes no further (U+16D6A), or
+    // is even doubled; and normalizing again does not always mend it. A
+    // piece holding any character of such a composition is composed here
+    // instead (compose()), with the canonical composition Unicode gives.
+    //
+    // Two more changes make this a form for matching only, not Unicode's
+    // NFKC:
+    //
+    // - Past maxNonStarters non-starters in a row, which no language writes
+    //   and only an attempt to stack marks without end does, the rest are
+    //   dropped: a reader sees no word in them, and Qt's canonical
+    //   reordering of a run takes time that grows with its square. UAX #15's
+    //   Stream-Safe Text Format would part the run with U+034F there, an
+    //   invisible character this drops. They are counted in NFKD, which
+    //   the result has too, so reading it again drops nothing.
+    // - A symbol, punctuation, or space whose NFKC holds a letter, a digit,
+    //   an underscore, or a combining mark (isWordCharacter()) would glue
+    //   them to the word beside it: "Acme™" would read "AcmeTM", "5㎏"
+    //   "5kg", "crypto＿" "crypto_", and "´crypto" a space and a combining
+    //   acute, which counts as a letter, before "crypto", so a Word rule for
+    //   "acme", "5", or "crypto", or a search for "acme", would no longer
+    //   find a word it did before. Such a character is read as its NFKC
+    //   without the combining marks, between spaces when a letter, digit,
+    //   or underscore is left: "Acme™" as "Acme TM ", "´crypto" as
+    //   " crypto". A pattern is read the same way, so Contains "Acme™"
+    //   still finds "Acme™". A space separator is not changed by this: a
+    //   no-break space is one plain space, as in NFKC, so "foo bar" still
+    //   finds it.
+    //
+    // What is left alone shares its data.
+    QString result, batch;
+    qsizetype batchWeight = 0, pieceStart = 0, pieceWeight = 0;
+    bool pieceSupplementary = false;
+    const auto flush = [&] {
+        if (!batch.isEmpty())
+            result += batch.normalized(QString::NormalizationForm_KC);
+        batch.truncate(0);
+        batchWeight = 0;
+    };
+    const auto endPiece = [&] {
+        if (pieceSupplementary || pieceWeight > maxQtPiece) {
+            const QString piece = batch.sliced(pieceStart);
+            batch.truncate(pieceStart);
+            flush();
+            result += compose(tables, piece);
+        } else {
+            batchWeight += pieceWeight;
+            if (batchWeight >= normalizeBatch)
+                flush();
+        }
+        pieceStart = batch.size();
+        pieceWeight = 0;
+        pieceSupplementary = false;
+    };
+    result.reserve(text.size());
+    char32_t last = 0;
+    bool started = false;
+    int nonStarters = 0;
+    for (qsizetype i = 0, width = 0; i < text.size(); i += width) {
+        const char32_t point = pointAt(text, i, &width);
+        Form plain;
+        const Form *form = &plain;
+        if (const auto found = tables.forms.constFind(point); found != tables.forms.cend()) {
+            form = &found.value();
+        } else {
+            const bool nonStarter = QChar::combiningClass(point) != 0;
+            plain.first = plain.last = point;
+            plain.leading = plain.trailing = nonStarter ? 1 : 0;
+            plain.nonStartersOnly = nonStarter;
+            plain.supplementary = point >= tables.lowestSupplementary && tables.supplementary.contains(point);
+            plain.weight = width;
+        }
+        if (form->weight == 0)
+            continue;
+        if (form->leading > 0 && nonStarters + form->leading > maxNonStarters)
+            continue;
+        nonStarters = form->nonStartersOnly ? nonStarters + form->leading : form->trailing;
+        if (started && form->leading == 0
+            && !(tables.joiningStarters.contains(form->first) && tables.joins.contains(pairKey(last, form->first))))
+            endPiece();
+        if (form->replacement.isNull())
+            batch.append(text.constData() + i, width);
+        else
+            batch += form->replacement;
+        pieceWeight += form->weight;
+        pieceSupplementary = pieceSupplementary || form->supplementary;
+        last = form->last;
+        started = true;
+    }
+    endPiece();
+    flush();
+    if (result == text)
+        return text;
+    return result;
+}
+
+QString matchingPattern(const QString &pattern) {
+    const auto blank = [](const QString &text) {
+        return std::all_of(text.cbegin(), text.cend(), [](QChar c) { return c.isSpace(); });
+    };
+    const QString form = matchingForm(pattern);
+    if (blank(form) && !blank(withoutInvisibles(pattern)))
+        return {};
+    return form;
+}
+
 QString wellFormed(const QString &text) {
     QString result;
     const qsizetype size = text.size();
@@ -214,6 +621,40 @@ QString wellFormed(const QString &text) {
     return result.isNull() ? text : result;
 }
 
+namespace {
+// The first character of `text` that matchingForm() writes otherwise, for
+// the user to find: a character it changes alone, or one it composes or
+// reorders with those before it, shown from the starter before it. It
+// is shown as written, with its code points, as some are hard to tell from
+// others ("ﬁ" and "fi", a full-width letter, "µ" and "μ") or invisible
+// apart (a combining accent); a space, of which there are many widths, by
+// its code points alone.
+QString firstChanged(const QString &text) {
+    qsizetype starter = 0;
+    for (qsizetype i = 0, width = 0; i < text.size(); i += width) {
+        const char32_t point = pointAt(text, i, &width);
+        const qsizetype before = starter;
+        if (QChar::combiningClass(point) == 0)
+            starter = i;
+        const QString prefix = text.left(i + width);
+        if (matchingForm(prefix) == prefix)
+            continue;
+        const QString alone = text.mid(i, width);
+        const QString shown = matchingForm(alone) != alone ? alone : text.mid(before, i + width - before);
+        QStringList codes;
+        bool spaces = true;
+        for (const uint part : shown.toUcs4()) {
+            const QString hex = QString::number(part, 16).toUpper();
+            codes << QStringLiteral("U+") + hex.rightJustified(4, QLatin1Char('0'));
+            spaces = spaces && QChar::isSpace(part);
+        }
+        const QString code = codes.join(QLatin1Char(' '));
+        return spaces ? code : QStringLiteral("%1 (%2)").arg(shown, code);
+    }
+    return {};
+}
+}
+
 Problem check(Type type, const QString &pattern, QString *detail) {
     // A rule of invisible characters only would be skipped (Rules), and a
     // regular expression with one, matched against text without any, would
@@ -226,13 +667,33 @@ Problem check(Type type, const QString &pattern, QString *detail) {
     // the invisible characters it names can never match either: whether an
     // escape asks for an invisible character, or only allows one among
     // others the user meant, cannot be told without evaluating the pattern.
+    //
+    // The text is matched in NFKC too (matchingForm()), so a regular
+    // expression with a character NFKC changes (a ligature, a superscript, a
+    // full-width letter, a letter and a combining accent NFKC joins) can
+    // never match that character as written, and is refused after any
+    // invisible one, which is the likelier mistake. The pattern is not
+    // normalized for the user instead, as NFKC changes its syntax too (a
+    // full-width "（" becomes a group's "("). Only what NFKC changes in the
+    // pattern as a whole is refused: an escape (\x{FB01}), or a combining
+    // accent the pattern parts from its letter ("[e]" and then U+0301), is
+    // accepted for the same reason as an escaped invisible character.
     const Problem saved = checkSaved(type, pattern, detail);
     if (saved != Problem::None)
         return saved;
+    if (type != Type::Regex)
+        return matchingPattern(pattern).isEmpty() ? Problem::Empty : Problem::None;
+    // Lengths are compared only here, before NFKC, which can change them:
+    // withoutInvisibles() keeps the length of a pattern without any, a lone
+    // surrogate it makes U+FFFD included.
     const QString visible = withoutInvisibles(pattern);
-    if (type == Type::Regex)
-        return visible.size() != pattern.size() ? Problem::Invisible : Problem::None;
-    return visible.isEmpty() ? Problem::Empty : Problem::None;
+    if (visible.size() != pattern.size())
+        return Problem::Invisible;
+    if (matchingForm(visible) == visible)
+        return Problem::None;
+    if (detail)
+        *detail = firstChanged(visible);
+    return Problem::NotNormalized;
 }
 
 Problem checkSaved(Type type, const QString &pattern, QString *detail) {
@@ -335,16 +796,18 @@ std::optional<Rule> fromJson(const QJsonObject &object, QString *problem) {
         return refuse(QStringLiteral("unknown match type"));
     if (!action)
         return refuse(QStringLiteral("unknown action"));
-    // A pattern saved before check() refused invisible characters in it is
-    // loaded as it was written, rather than dropped (checkSaved()); a new
-    // one is held to check() where the user writes it.
+    // A pattern saved before check() refused invisible characters, or
+    // characters NFKC changes, in it is loaded as it was written, rather
+    // than dropped (checkSaved()); a new one is held to check() where the
+    // user writes it.
     switch (checkSaved(*type, rule.pattern)) {
     case Problem::None: break;
     case Problem::Empty: return refuse(QStringLiteral("no pattern"));
     case Problem::TooLong: return refuse(QStringLiteral("a pattern longer than %1 characters").arg(maxPatternLength));
     case Problem::Invalid:
     case Problem::Unsupported:
-    case Problem::Invisible: return refuse(QStringLiteral("a regular expression that cannot be used"));
+    case Problem::Invisible:
+    case Problem::NotNormalized: return refuse(QStringLiteral("a regular expression that cannot be used"));
     }
     // Absent, each has its default; anything but true or false could be
     // read as a broader rule than the one written.
@@ -390,15 +853,18 @@ Rules::Rules(const QList<Rule> &rules) {
         // The pattern reads as the text does, with any lone surrogate in it
         // replaced, so that it can still match what it was written for.
         compiled.rule.pattern = wellFormed(rule.pattern);
-        // A word or phrase loses its invisible characters as the text does,
-        // so one written "cryp&shy;to" matches "crypto". One of invisible
-        // characters only is no text to look for, and would otherwise match
-        // every article. A regular expression is left as written: dropping a
-        // character from it can change what the rest means (the "+" after
-        // it, a class or an escape it is in), so it is matched as the user
-        // wrote it, against text that holds no invisible character.
+        // A word or phrase is read in its matchingForm() as the text is, so
+        // one written "cryp&shy;to" matches "crypto", and one written "ﬁ"
+        // matches "fi". One of invisible characters only, or of symbols read
+        // as spaces only, is no text to look for (matchingPattern()), and
+        // would otherwise match every article, or every one with a space. A
+        // regular expression is left as written: dropping a character from
+        // it, or normalizing it, can change what the rest means (the "+"
+        // after it, a class or an escape it is in, a full-width bracket made
+        // a plain one), so it is matched as the user wrote it, against text
+        // in matchingForm().
         if (rule.type != Type::Regex) {
-            compiled.rule.pattern = withoutInvisibles(compiled.rule.pattern);
+            compiled.rule.pattern = matchingPattern(compiled.rule.pattern);
             if (compiled.rule.pattern.isEmpty())
                 continue;
         }

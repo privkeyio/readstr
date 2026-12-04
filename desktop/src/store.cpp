@@ -335,11 +335,17 @@ const QList<QStringList> migrations = {
         // can change; the next migration does that for every article now.
     },
     {
+        // No change to the schema: migrate() indexes every article again, so
+        // a word parted by an invisible character is found whole. It once
+        // worked out again here the filter flags of the articles whose
+        // matching ignoring every invisible character, not only soft
+        // hyphens, can change; the next migration does that now.
+    },
+    {
         // No change to the schema: migrate() works out again the filter
-        // flags of the articles whose matching ignoring every invisible
-        // character, not only soft hyphens, can change
-        // (refilterInvisibleCharacterItems()), and indexes every article
-        // again.
+        // flags of every article, now that the rules read text in NFKC
+        // (KeywordFilter::matchingForm()) as well as without its invisible
+        // characters (refilterEveryItem()), and indexes every article again.
     },
 };
 
@@ -373,27 +379,37 @@ constexpr int latin1EntityRedecodeVersion = 15;
 
 // The migration after which migrate() worked out again the filter flags
 // that were worked out while the rules still read soft hyphens. Migration
-// 17 does it now, for them and the other invisible characters alike.
+// 18 does it now, for them and everything else the rules read differently.
 constexpr int filterSoftHyphenVersion = 16;
 
-// The migration after which migrate() works out again the filter flags that
-// were worked out while the rules still read invisible characters, soft
-// hyphens among them (Store::refilterInvisibleCharacterItems()), and indexes
-// every article again, as one indexed earlier was parted at each of them
-// ("cry" "pto" for cry&#8203;pto).
+// The migration after which migrate() indexes every article again, as one
+// indexed earlier was parted at each invisible character ("cry" "pto" for
+// cry&#8203;pto). It also worked out again the filter flags that were worked
+// out while the rules still read invisible characters, soft hyphens among
+// them; migration 18 does that now.
 constexpr int filterInvisibleVersion = 17;
+
+// The migration after which migrate() works out again the filter flags of
+// every article, which were worked out while the rules read text as a feed
+// wrote it, rather than in NFKC and without its invisible characters
+// (Store::refilterEveryItem()), and indexes every article again, as one
+// indexed earlier holds "proﬁt" and "ｃｒｙｐｔｏ" as written, where a query,
+// read in NFKC now, looks for "profit" and "crypto".
+constexpr int filterNormalizedVersion = 18;
 
 // Whether migrate() indexes every article after the migration to `version`.
 // The index is filled with INSERT OR REPLACE, so filling it again over what
 // it holds leaves one row per article.
 bool reindexesSearch(int version) {
     return version == searchIndexVersion || version == searchSoftHyphenReindexVersion
-           || version == latin1EntityRedecodeVersion || version == filterInvisibleVersion;
+           || version == latin1EntityRedecodeVersion || version == filterInvisibleVersion
+           || version == filterNormalizedVersion;
 }
 
-// The search, saved views' words, and the filter rules all read text without
-// its invisible characters, in the one way KeywordFilter has it.
-using KeywordFilter::withoutInvisibles;
+// The search, saved views' words, and the filter rules all read text in the
+// one form KeywordFilter has for it: in NFKC and without its invisible
+// characters.
+using KeywordFilter::matchingForm;
 
 // Title, author, and body, as bm25() weighs a match in each.
 const char searchScore[] = "bm25(items_fts, 10.0, 5.0, 1.0)";
@@ -927,16 +943,18 @@ bool Store::migrate() {
             rollback();
             return fail(QStringLiteral("migration %1 failed: %2").arg(version + 1).arg(message));
         }
-        // Migration 16 worked out again the flags of the articles that read
-        // differently once the rules ignored soft hyphens. It does nothing
-        // now: a soft hyphen is one of the invisible characters, and
-        // migration 17, which always follows it in this transaction, before
-        // user_version is written, works out the flags of every article
-        // whenever 16 would have worked out any, so a library that ran both
-        // would read its articles twice for the flags of one pass.
-        static_assert(filterSoftHyphenVersion < filterInvisibleVersion,
-                      "migration 17 refilters what migration 16 did");
-        if (version + 1 == filterInvisibleVersion && !refilterInvisibleCharacterItems()) {
+        // Migrations 16 and 17 worked out again the flags of the articles
+        // that read differently once the rules ignored soft hyphens, and
+        // then every invisible character. Neither does now: migration 18,
+        // which always follows both in this transaction, before user_version
+        // is written, reads every article with the rules as they match now,
+        // invisible characters and all, whenever 16 or 17 would have read
+        // any, so a library that ran them all would read its articles two or
+        // three times for the flags of one pass.
+        static_assert(filterSoftHyphenVersion < filterNormalizedVersion
+                          && filterInvisibleVersion < filterNormalizedVersion,
+                      "migration 18 refilters what migrations 16 and 17 did");
+        if (version + 1 == filterNormalizedVersion && !refilterEveryItem()) {
             const QString message = m_error;
             rollback();
             return fail(QStringLiteral("migration %1 failed: %2").arg(version + 1).arg(message));
@@ -969,10 +987,10 @@ bool Store::indexItem(StoreQuery &insert, qint64 id, const QString &title, const
     // found as "hello"; it parts words here as FeedParser::cleanText() parts
     // them in every search, for text that never went through it (an
     // article's content, or a row stored before cleanText() did so).
-    // Invisible characters go from every column, as matchExpression() drops
-    // them from the query.
+    // Every column is indexed in its matchingForm(), as matchExpression()
+    // reads the query, so invisible characters go and "proﬁt" is "profit".
     const auto words = [](const QString &text) {
-        return withoutInvisibles(text).replace(QChar::ByteOrderSwapped, QLatin1Char(' '));
+        return matchingForm(text).replace(QChar::ByteOrderSwapped, QLatin1Char(' '));
     };
     insert.addBindValue(id);
     insert.addBindValue(words(title));
@@ -1190,38 +1208,44 @@ bool Store::decodeStoredLatin1Entities() {
     return true;
 }
 
-bool Store::refilterInvisibleCharacterItems() {
-    // A readstr older than migration 17 matched the filter rules against
-    // text that still held its invisible characters, so a rule hiding
-    // "crypto" let "cryp&shy;to" and "cry&#8203;pto" through, and its stored
-    // flags say so. They are worked out again here, in the migration's
-    // transaction, so a library migrated by a headless refresh lists what
-    // the window would with no window started. filter_state.applied is left
-    // as it is: the rules are the same, and the flags this writes are the
-    // ones a pass for them would. Changing KeywordFilter::flagsKey() instead
-    // would make the window go over every article once, and a headless
-    // command never.
+bool Store::refilterEveryItem() {
+    // A readstr older than migration 18 matched the filter rules against
+    // text as the feed wrote it, so a rule hiding "crypto" let "cryp&shy;to",
+    // "cry&#8203;pto", and "ｃｒｙｐｔｏ" through, and one hiding "profit" let
+    // "proﬁt" through; one older than 17 or 16 read the invisible characters
+    // or soft hyphens too. Its stored flags say so. They are worked out
+    // again here, in the migration's transaction, so a library migrated by a
+    // headless refresh lists what the window would with no window started.
+    // filter_state.applied is left as it is: the rules are the same, and the
+    // flags this writes are the ones a pass for them would. Changing
+    // KeywordFilter::flagsKey() instead would make the window go over every
+    // article once, and a headless command never.
     //
-    // Every article is read, rather than only those that hold one: there
-    // are far more of these characters, and more ways for content to write
-    // each as an entity, than a test in SQL keeps right, and this runs once.
-    // The filterBody() of each, which runs it through the sanitizer when a
-    // rule reads the text, is what a pass costs per article. Like that pass,
-    // this writes only the flags and never the read state: a mark-read rule
-    // marks an article read only as it arrives.
+    // Every article is read, rather than only those that hold a character
+    // the rules now read differently: there are far more of those, and more
+    // ways for content to write each as an entity, than a test in SQL keeps
+    // right, and this runs once. The filterBody() of each, which runs it
+    // through the sanitizer when a rule reads the text, is what a pass costs
+    // per article. Like that pass, this writes only the flags and never the
+    // read state: a mark-read rule marks an article read only as it arrives.
     const auto rules = filterRules();
     if (!rules)
         return false;
     const KeywordFilter::Rules compiled(*rules);
     // With no rule to apply now, an older readstr applied none either, and
     // the flags are as a pass leaves them, unless a rule it did apply is now
-    // skipped for being invisible characters only. Every article is then
-    // read below, and the flags that rule set are cleared, as no rule
-    // matches.
-    const bool invisibleRule = std::any_of(rules->begin(), rules->end(), [](const KeywordFilter::Rule &rule) {
-        return rule.enabled && withoutInvisibles(rule.pattern).size() != rule.pattern.size();
+    // skipped: a word or phrase of invisible characters only, or of symbols
+    // read as spaces only, which is no text to look for now
+    // (KeywordFilter::matchingPattern()). matchingForm() changes each of
+    // those, so any word or phrase it changes is taken for one here, which
+    // at worst reads every article once for no change. Every article is
+    // then read below, and the flags that rule set are cleared, as no rule
+    // matches. A regular expression is compiled as written, now as before,
+    // so one an older readstr applied is among `compiled` still.
+    const bool changedRule = std::any_of(rules->begin(), rules->end(), [](const KeywordFilter::Rule &rule) {
+        return rule.enabled && rule.type != KeywordFilter::Type::Regex && matchingForm(rule.pattern) != rule.pattern;
     });
-    if (compiled.isEmpty() && !invisibleRule)
+    if (compiled.isEmpty() && !changedRule)
         return true;
     StoreQuery read(m_db);
     read.setForwardOnly(true);
@@ -1257,18 +1281,30 @@ bool Store::refilterInvisibleCharacterItems() {
 }
 
 QString Store::matchExpression(const QString &query) {
-    // Without invisible characters, as indexItem() stores the text, so a
-    // query pasted with one still finds the word. They go before the cut,
-    // so a query that starts with many of them still keeps its words. Never
-    // half of a surrogate pair at the end, which a text field's own limit
-    // can leave there before, and the cut after; withoutInvisibles() makes
-    // any other lone half U+FFFD.
+    // In its matchingForm(), as indexItem() stores the text, so a query
+    // pasted with an invisible character, or typed with a ligature or in
+    // full-width letters, still finds the word. That is done before the cut,
+    // so a query that starts with many invisible characters still keeps its
+    // words, and the cut counts the characters NFKC leaves, which can be
+    // more or fewer than were typed. Only the start of what is left without
+    // the invisible characters is normalized, though, four times what the
+    // cut keeps, which is more than NFKC takes to make it of any text but
+    // runs of marks or jamo written to be long: a query pasted whole from a
+    // long text is cut early rather than normalized whole. Never half of a
+    // surrogate pair at the end, which a text field's own limit, or that
+    // first cut, can leave there before, and the cut after; matchingForm()
+    // makes any other lone half U+FFFD.
+    const auto withoutHalf = [](QString &text) {
+        if (!text.isEmpty() && text.back().isHighSurrogate())
+            text.chop(1);
+    };
     QString typed = query;
-    if (!typed.isEmpty() && typed.back().isHighSurrogate())
-        typed.chop(1);
-    QString limited = withoutInvisibles(typed).left(maxQueryLength);
-    if (!limited.isEmpty() && limited.back().isHighSurrogate())
-        limited.chop(1);
+    withoutHalf(typed);
+    typed = KeywordFilter::withoutInvisibles(std::move(typed));
+    typed.truncate(4 * maxQueryLength);
+    withoutHalf(typed);
+    QString limited = matchingForm(typed).left(maxQueryLength);
+    withoutHalf(limited);
     // Control characters become spaces and bidirectional formatting goes,
     // as in every text field, so none reaches FTS5's parser.
     const QStringList chunks = FeedParser::cleanText(limited).split(QLatin1Char(' '), Qt::SkipEmptyParts);
@@ -2244,17 +2280,18 @@ bool byWords(const ArticleFilter &filter) { return !filter.includeWords.isEmpty(
 
 // What a saved view's words are looked for in besides the title, summary,
 // and author: the text without its markup, as the web app strips the tags
-// before it looks. Both ways here are linear and read no more than the
-// text, since a view reads it for each article it passes; the sanitizer,
-// which the search index and the filter rules read through, would cost
-// more than the whole list. An inline tag parts no word, as in the reader
-// and searchBody(), so `pro<b>gram</b>ming` holds "programming".
+// before it looks. Both ways here, and matchingForm() after them, take time
+// that grows linearly with the text, since a view reads it for each article
+// it passes; the sanitizer, which the search index and the filter rules
+// read through, would cost more than the whole list. An inline tag parts no
+// word, as in the reader and searchBody(), so `pro<b>gram</b>ming` holds
+// "programming".
 QString wordsBody(const Article &article) {
     if (article.content.isEmpty())
         return {};
     if (!article.address.isEmpty())
-        return withoutInvisibles(FeedParser::decodeEntities(withoutLinkTargets(article.content)));
-    return withoutInvisibles(FeedParser::plainText(article.content, FeedParser::InlineTags::Join));
+        return matchingForm(FeedParser::decodeEntities(withoutLinkTargets(article.content)));
+    return matchingForm(FeedParser::plainText(article.content, FeedParser::InlineTags::Join));
 }
 }
 
@@ -2262,14 +2299,15 @@ bool Store::matchesWords(const ArticleFilter &filter, const Article &article) {
     if (!byWords(filter))
         return true;
     std::optional<QString> body;
-    // Invisible characters leave the text and the words alike, as they do
-    // the search's (withoutInvisibles()). The copies share the article's
-    // text unless it has one.
-    const QString title = withoutInvisibles(article.title), author = withoutInvisibles(article.author),
-                  summary = withoutInvisibles(article.summary);
+    // The text and the words are read alike, in their matchingForm(), as
+    // the search reads them. The copies share the article's text unless it
+    // has a character that form changes.
+    const QString title = matchingForm(article.title), author = matchingForm(article.author),
+                  summary = matchingForm(article.summary);
     const auto holds = [&](const QString &given, bool inSummary) {
-        const QString word = withoutInvisibles(given);
-        // A word of only invisible characters is no text to look for.
+        // A word of only invisible characters, or of symbols read as spaces
+        // only, is no text to look for.
+        const QString word = KeywordFilter::matchingPattern(given);
         if (word.isEmpty())
             return false;
         for (const QString *field : {&title, &author})
