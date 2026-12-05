@@ -306,7 +306,7 @@ public:
         QString decoded = FeedParser::decodeEntities(raw.toString());
         decoded.replace(QChar(0), QChar(0xFFFD));
         decoded = withControlsAsSpaces(std::move(decoded));
-        const bool code = m_open.contains(QLatin1String("pre"));
+        const bool code = shownOpen(QStringLiteral("pre"));
         if (code)
             decoded = withPreformattedBreaks(std::move(decoded));
         // Embeddings, overrides and isolates can make the article read
@@ -315,7 +315,9 @@ public:
         decoded.removeIf(isDirectionOverride);
         for (const QChar character : decoded)
             if (!isSpace(character)) {
+                partFromQtBlock();
                 m_boundary = false;
+                m_qtText = m_qtLine = true;
                 break;
             }
         // The reader wraps a pre's text, blanks and all, and Qt's line
@@ -446,15 +448,39 @@ public:
     QString finish() {
         endAnnotation();
         while (!m_open.isEmpty())
-            m_out += QLatin1String("</") + m_open.takeLast() + '>';
+            popOpen();
         return m_out;
     }
 
 private:
     void boundary() {
         m_boundary = true;
+        m_qtText = m_qtLine = false;
         m_run = 0;
         m_blankRun = 0;
+    }
+
+    // Qt starts no block for a list, a table, or a row: what stands in one
+    // outside its items or cells (words in bold, a link, an image's label)
+    // goes on in the block before it. A table with no cell it drops
+    // altogether, and as its end is no break, what follows goes on in the
+    // last block Qt started, even one whose end was inside the table. Each
+    // of these is a boundary in what the filter rules and the search read,
+    // so `a<ul><b>b</b></ul>`, `a<table></table>b`, and
+    // `<table><p>a</p></table>b` showed "ab" where they read "a b". Content
+    // that would run on so in Qt's block is put on a line of its own, which
+    // leaves what they read as it was, but where the output reaches
+    // Sanitizer::maxOutputLength: the line break moves where that cuts it.
+    void partFromQtBlock() {
+        if (!m_boundary || !m_qtText)
+            return;
+        m_out += QLatin1String("<br>");
+        boundary();
+    }
+
+    static bool continuesQtBlock(const QString &name) {
+        return name == QLatin1String("ul") || name == QLatin1String("ol") || name == QLatin1String("table")
+               || name == QLatin1String("tr");
     }
 
     // A caption's or summary's paragraph, remembered by where it opened so
@@ -596,6 +622,7 @@ private:
         }
         if (name == QLatin1String("table")) {
             m_rows = 0;
+            m_tableCell = false;
             open(tag);
             return;
         }
@@ -612,7 +639,7 @@ private:
                 return;
             }
             m_cells = 0;
-            open(tag);
+            openTablePart(tag, table);
             return;
         }
         const qsizetype row = m_open.lastIndexOf(QLatin1String("tr"));
@@ -624,14 +651,37 @@ private:
         const qsizetype cell = qMax(m_open.lastIndexOf(QLatin1String("td")), m_open.lastIndexOf(QLatin1String("th")));
         if (cell > row)
             close(QString(m_open.at(cell)));
-        open(tag);
+        const qsizetype before = m_open.size();
+        openTablePart(tag, table);
+        m_tableCell |= m_open.size() > before && !m_early.back();
+    }
+
+    // After Qt has closed the open table early, a row or cell would be a
+    // new table of its own, so it is shown as a line break and held in
+    // m_open as closed early from the start: it ends what it ended before,
+    // and what is opened inside it ends with it, so what the filter rules
+    // and the search read stays as it was, but where the output reaches
+    // Sanitizer::maxOutputLength.
+    void openTablePart(const Tag &tag, qsizetype table) {
+        if (!m_early.at(table)) {
+            open(tag);
+            return;
+        }
+        if (m_open.size() >= Sanitizer::maxDepth)
+            return;
+        m_open << tag.name;
+        m_early << true;
+        ++m_earlyCount;
+        separate();
     }
 
     void open(const Tag &tag) {
         QString opening = QLatin1Char('<') + tag.name + QLatin1Char('>');
         if (tag.name == QLatin1String("a")) {
             // Links do not nest; a new one ends the one still open, as in a
-            // browser.
+            // browser. One Qt closed early counts too: what the author
+            // opened inside it ends with it, as it did before, which keeps
+            // what the filter rules and the search read.
             if (m_open.contains(QLatin1String("a")))
                 close(QStringLiteral("a"));
             const QString url = linkTarget(tag.href);
@@ -655,10 +705,101 @@ private:
             skip(tag.name);
             return;
         }
+        closeEarly(qtParent(tag.name));
+        const bool qtText = m_qtText;
         m_open << tag.name;
+        m_early << false;
         m_out += opening;
-        if (!inlines.contains(tag.name))
+        if (!inlines.contains(tag.name)) {
             boundary();
+            // After the end of a block, though, Qt starts one here.
+            if (continuesQtBlock(tag.name))
+                m_qtText = m_qtLine = qtText;
+        }
+    }
+
+    // Qt's HTML parser does not nest every tag where it is written: a
+    // paragraph whose nearest block is a paragraph, past inline tags and a
+    // table or row outside its cells, becomes the next one, as does a list
+    // item right inside a list item, and a term, description, row, or cell
+    // goes up to the nearest tag that may hold it, or to the top. What it
+    // passes over is closed there, so the end tags written for those later
+    // match nothing and are dropped, and the text after them joins the block
+    // of the text before: `<p><p></p>cry</p>pto` showed "crypto" where the
+    // filter rules and the search read "cry pto". This is the index in
+    // m_open of the tag Qt nests `name` in, or -1 for none, so that what it
+    // would pass over is closed first.
+    qsizetype qtParent(const QString &name) const {
+        qsizetype parent = shownBelow(m_open.size());
+        if (name == QLatin1String("p")) {
+            qsizetype block = parent;
+            while (block >= 0
+                   && (inlines.contains(m_open.at(block)) || m_open.at(block) == QLatin1String("table")
+                       || m_open.at(block) == QLatin1String("tr")))
+                block = shownBelow(block);
+            if (block >= 0 && m_open.at(block) == QLatin1String("p"))
+                parent = shownBelow(block);
+        } else if (name == QLatin1String("li") && parent >= 0 && m_open.at(parent) == QLatin1String("li")) {
+            parent = shownBelow(parent);
+        }
+        const auto holds = [&name](const QString &open) {
+            if (name == QLatin1String("dd") || name == QLatin1String("dt"))
+                return open == QLatin1String("dl");
+            if (name == QLatin1String("tr"))
+                return open == QLatin1String("table");
+            if (name == QLatin1String("td") || name == QLatin1String("th"))
+                return open == QLatin1String("tr");
+            return true;
+        };
+        while (parent >= 0 && !holds(m_open.at(parent)))
+            parent = shownBelow(parent);
+        return parent;
+    }
+
+    // The innermost tag below m_open[at] that is not closed early, or -1.
+    qsizetype shownBelow(qsizetype at) const {
+        do
+            --at;
+        while (at >= 0 && m_early.at(at));
+        return at;
+    }
+
+    bool shownOpen(const QString &name) const {
+        for (qsizetype k = 0; k < m_open.size(); ++k)
+            if (m_open.at(k) == name && !m_early.at(k))
+                return true;
+        return false;
+    }
+
+    // Closes the tags above m_open[parent] the way Qt would, leaving them in
+    // m_open, so the author's end tags still end what they ended before.
+    void closeEarly(qsizetype parent) {
+        bool block = false;
+        for (qsizetype k = m_open.size() - 1; k > parent; --k) {
+            if (m_early.at(k))
+                continue;
+            m_out += QLatin1String("</") + m_open.at(k) + '>';
+            m_early[k] = true;
+            ++m_earlyCount;
+            block |= !inlines.contains(m_open.at(k));
+        }
+        if (block) {
+            const bool qtLine = m_qtLine;
+            boundary();
+            m_qtLine = qtLine;
+        }
+    }
+
+    // Ends the innermost open tag, writing its end tag unless it was closed
+    // early; returns whether it was.
+    bool popOpen() {
+        const QString name = m_open.takeLast();
+        if (m_early.takeLast()) {
+            --m_earlyCount;
+            return true;
+        }
+        m_out += QLatin1String("</") + name + '>';
+        return false;
     }
 
     // A kept tag's end. When its start was one of the indenting blocks past
@@ -689,14 +830,33 @@ private:
                 break;
             }
         }
-        bool block = false;
+        // Qt reads the ends in a row from the innermost out, and the
+        // outermost block among them decides whether what follows starts a
+        // block: the end of a table Qt dropped lets it run on.
+        bool block = false, earlyBlock = false, runsOn = false;
         while (m_open.size() > at) {
-            const QString closed = m_open.takeLast();
-            block |= !inlines.contains(closed);
-            m_out += QLatin1String("</") + closed + '>';
+            const bool closesBlock = !inlines.contains(m_open.back());
+            const bool dropped = !m_tableCell && m_open.back() == QLatin1String("table");
+            if (popOpen()) {
+                earlyBlock |= closesBlock;
+            } else if (closesBlock) {
+                block = true;
+                runsOn = dropped;
+            }
         }
-        if (block)
+        // The end of a block closed early ends nothing in Qt's eyes any more,
+        // but it parted the words around it in what the filter rules and the
+        // search read, and still does, so the reader shows a line break
+        // there.
+        if (block) {
+            const bool qtLine = m_qtLine;
             boundary();
+            m_qtLine = qtLine;
+            if (runsOn)
+                m_qtText = qtLine;
+        } else if (earlyBlock) {
+            separate();
+        }
         if (!m_open.contains(QLatin1String("table")))
             m_flatOpen.clear();
         forgetClosed();
@@ -740,7 +900,7 @@ private:
             return;
         const qsizetype start = m_spans.takeLast();
         while (m_open.size() > start)
-            m_out += QLatin1String("</") + m_open.takeLast() + '>';
+            popOpen();
         forgetClosed();
     }
 
@@ -781,17 +941,21 @@ private:
             // Qt adds an image outside any block to the block before it, on
             // that block's last line, where a browser gives it a line of its
             // own.
-            const bool own = m_open.isEmpty();
+            const bool own = m_earlyCount == m_open.size();
+            if (!own)
+                partFromQtBlock();
             // Never wider than the text, and as tall as that makes it.
             m_out += QLatin1String(own ? "<p><img src=\"" : "<img src=\"")
                      + local->file.toString(QUrl::FullyEncoded).toHtmlEscaped() + QLatin1Char('"');
             if (local->width > 0)
                 m_out += QStringLiteral(" width=\"%1\"").arg(local->width);
             m_out += QLatin1String(own ? " style=\"max-width: 100%\"></p>" : " style=\"max-width: 100%\">");
-            if (own)
+            if (own) {
                 boundary();
-            else
+            } else {
                 m_boundary = false;
+                m_qtText = m_qtLine = true;
+            }
             return;
         }
         const QString alt = shortDescription(tag.alt);
@@ -834,13 +998,15 @@ private:
         // around it, which a link holding the image or embed would run into
         // it.
         const QString padding = m_imageLabels ? QString() : QStringLiteral(" ");
+        partFromQtBlock();
         // Inside a link the label is part of that link already.
-        if (m_open.contains(QLatin1String("a")))
+        if (shownOpen(QStringLiteral("a")))
             m_out += padding + label.toHtmlEscaped() + padding;
         else
             m_out += padding + QLatin1String("<a href=\"") + url.toHtmlEscaped() + QLatin1String("\">")
                      + label.toHtmlEscaped() + QLatin1String("</a>") + padding;
         m_boundary = false;
+        m_qtText = m_qtLine = true;
     }
 
     QUrl m_base;
@@ -871,7 +1037,18 @@ private:
     bool m_inRp = false;
     QString m_out;
     QStringList m_open;
+    // Whether each tag in m_open was closed early by qtParent(), or opened
+    // so by openTablePart(), and how many were.
+    QList<bool> m_early;
+    qsizetype m_earlyCount = 0;
     bool m_boundary = true;
+    // Whether what is written next would go on in a block of Qt's that
+    // holds something: a boundary() is a break there too, but for the
+    // starts continuesQtBlock() names and the end of a table Qt dropped.
+    // And whether the last block or line Qt started holds something, which
+    // the end of a block leaves as it was.
+    bool m_qtText = false;
+    bool m_qtLine = false;
     bool m_full = false;
     // Characters since the last line break opportunity, and the last one.
     int m_run = 0;
@@ -883,6 +1060,8 @@ private:
     QStringList m_flatOpen;
     int m_rows = 0;
     int m_cells = 0;
+    // Whether the open table has shown a cell; Qt drops one that has none.
+    bool m_tableCell = false;
 };
 
 // Reads the tag starting at html[i] == '<' (a start or end tag whose name
