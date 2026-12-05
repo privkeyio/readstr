@@ -11642,6 +11642,100 @@ private slots:
         }
     }
 
+    // Qt drops the text right after a table's or a row's start tag, up to
+    // the next tag, where the filter rules and the search read it:
+    // `<table><tr>cry<td>pto</td></tr></table>` showed "pto" alone. An empty
+    // inline tag before such text has Qt keep it where it was written, which
+    // leaves what the rules read as it was; blanks there, the indentation
+    // between a table's tags, get none, so a table without such text comes
+    // out as it was. The parts the sanitizer does not keep (a body, a column
+    // group, a caption) leave their text loose in the table too.
+    void sanitizerShowsTextQtDropsInTables_data()
+    {
+        QTest::addColumn<QString>("html");
+        QTest::addColumn<QString>("expected");
+        QTest::newRow("text in a table") << "<table>cry</table>pto" << "<table><b></b>cry</table><br>pto";
+        QTest::newRow("text in a row") << "<table><tr>cry<td>pto</td></tr></table>"
+                                       << "<table><tr><b></b>cry<td>pto</td></tr></table>";
+        QTest::newRow("row with no cell") << "<table><tr><td>a</td></tr><tr>cry</tr></table>pto"
+                                          << "<table><tr><td>a</td></tr><tr><b></b>cry</tr></table>pto";
+        QTest::newRow("indented text") << "<table>\n<tr>\n<td>a</td>\n</tr>\n<tr>\n cry \n</tr>\n</table>"
+                                       << "<table>\n<tr>\n<td>a</td>\n</tr>\n<tr><b></b>\n cry \n</tr>\n</table>";
+        QTest::newRow("after blanks and a comment") << "<table>\n  <!-- c -->\n  cry<tr><td>pto</td></tr>\n</table>"
+                                                    << "<table>\n  <b></b>\n  cry<tr><td>pto</td></tr>\n</table>";
+        QTest::newRow("text in a body") << "<table><tbody>cry<tr><td>pto</td></tr></tbody></table>"
+                                        << "<table><b></b>cry<tr><td>pto</td></tr></table>";
+        QTest::newRow("text in a column group") << "<table><colgroup><col>cry</colgroup><tr><td>pto</td></tr></table>"
+                                                << "<table><b></b>cry<tr><td>pto</td></tr></table>";
+        QTest::newRow("caption") << "<table><caption>cry</caption><tr><td>pto</td></tr></table>"
+                                 << "<table><b></b>cry<br><tr><td>pto</td></tr></table>";
+        QTest::newRow("text before an inline tag") << "<table>cry<b>pto</b><tr><td>x</td></tr></table>"
+                                                   << "<table><b></b>cry<b>pto</b><tr><td>x</td></tr></table>";
+        QTest::newRow("text before a line break") << "<table>cry<br>pto<tr><td>x</td></tr></table>"
+                                                  << "<table><b></b>cry<br>pto<tr><td>x</td></tr></table>";
+        QTest::newRow("image in a link") << "<a href=\"https://x.example/\"><table><img src=\"https://i.example/i.png\""
+                                            " alt=\"cry\"><tr><td>pto</td></tr></table></a>"
+                                         << "<a href=\"https://x.example/\"><table><b></b> cry <tr><td>pto</td></tr>"
+                                            "</table></a>";
+        QTest::newRow("annotation") << "<table><tr><rt>cry</rt><td>pto</td></tr></table>"
+                                    << "<table><tr><b></b>(cry)<td>pto</td></tr></table>";
+        QTest::newRow("in a pre") << "<pre><table>cry<tr><td>pto</td></tr></table></pre>"
+                                  << "<pre><table><b></b>cry<tr><td>pto</td></tr></table></pre>";
+        QTest::newRow("second table") << "<table><tr><td>a</td></tr></table><table>cry</table>pto"
+                                      << "<table><tr><td>a</td></tr></table><table><b></b>cry</table><br>pto";
+        QTest::newRow("text before a row") << "<table>x<tr>cry<td>pto</td></tr></table>"
+                                           << "<table><b></b>x<tr><br>cry<td>pto</td></tr></table>";
+        // Format characters the rules read as characters, not as invisible.
+        QTest::newRow("annotation terminator in a table") << "<table>&#xFFFB;<tr><td>x</td></tr></table>"
+                                                          << QString(u"<table><b></b>\uFFFB<tr><td>x</td></tr></table>");
+        QTest::newRow("annotation terminator in a row") << "<table><tr>&#xFFFB;<td>x</td></tr></table>"
+                                                        << QString(u"<table><tr><b></b>\uFFFB<td>x</td></tr></table>");
+        QTest::newRow("number sign in a table") << "<table>&#x0600;<tr><td>x</td></tr></table>"
+                                                << QString(u"<table><b></b>\u0600<tr><td>x</td></tr></table>");
+        QTest::newRow("number sign in a row") << "<table><tr>&#x0600;<td>x</td></tr></table>"
+                                              << QString(u"<table><tr><b></b>\u0600<td>x</td></tr></table>");
+        // An invisible character holds no word: the tag goes before the next.
+        QTest::newRow("soft hyphen and a comment") << "<table>&#173;<!---->cry<tr><td>x</td></tr></table>"
+                                                   << QString(u"<table>\u00AD<b></b>cry<tr><td>x</td></tr></table>");
+        // What Qt shows already stays as it was.
+        QTest::newRow("text around a table") << "a<table>cry</table>pto" << "a<table><br>cry</table><br>pto";
+        QTest::newRow("text after an empty row") << "<table><tr></tr>cry<tr><td>pto</td></tr></table>"
+                                                 << "<table><tr></tr>cry<tr><td>pto</td></tr></table>";
+        QTest::newRow("indentation") << "<table>\n  <tr>\n    <td>cry</td>\n  </tr>\n</table>"
+                                     << "<table>\n  <tr>\n    <td>cry</td>\n  </tr>\n</table>";
+        QTest::newRow("no-break spaces") << "<table>&#160;<tr>&#160;<td>cry</td></tr></table>"
+                                         << QString(u"<table>\u00A0<tr><br>\u00A0<td>cry</td></tr></table>");
+        QTest::newRow("image") << "<table><img src=\"https://i.example/i.png\" alt=\"cry\"><tr><td>pto</td></tr></table>"
+                               << "<table> <a href=\"https://i.example/i.png\">cry</a> <tr><td>pto</td></tr></table>";
+        QTest::newRow("text after a cell") << "<table><tr><td>cry</td>pto</tr></table>"
+                                           << "<table><tr><td>cry</td>pto</tr></table>";
+        QTest::newRow("table in a cell") << "<table><tr><td><table>cry<tr><td>pto</td></tr></table></td></tr></table>"
+                                         << "<table><tr><td>cry<br>pto<br></td></tr></table>";
+        QTest::newRow("row past the cap") << "<table>" + QString("<tr><td>c</td></tr>").repeated(1000)
+                                                 + "<tr>cry<td>pto</td></tr></table>"
+                                          << "<table>" + QString("<tr><td>c</td></tr>").repeated(1000)
+                                                 + "cry<br>pto</table>";
+    }
+
+    void sanitizerShowsTextQtDropsInTables()
+    {
+        QFETCH(QString, html);
+        QFETCH(QString, expected);
+        const QUrl base("https://blog.example.com/");
+        Sanitizer::Options index;
+        index.imageLabels = false;
+        const QString sanitized = Sanitizer::toRichText(html, base, index);
+        QCOMPARE(sanitized, expected);
+        // Invisible characters aside, which the rules ignore and Qt may drop.
+        for (const QString &out : {sanitized, Sanitizer::toRichText(html, base)}) {
+            QTextDocument document;
+            document.setHtml(out);
+            QCOMPARE(KeywordFilter::withoutInvisibles(document.toPlainText()).simplified(),
+                     KeywordFilter::withoutInvisibles(FeedParser::plainText(out, FeedParser::InlineTags::Join))
+                         .simplified());
+        }
+    }
+
     // What follows tags Qt closed early is shown as outside them: a local
     // image once every open tag was, on a line of its own, an image's label
     // after the link around it was, as a link of its own, and the end of a
@@ -11756,19 +11850,25 @@ private slots:
             }
             QVERIFY2(stack.isEmpty(), qPrintable(html + " -> " + out));
             // Words the index parts are in different runs of it; the reader
-            // may hide one (text in a table outside its cells) or part more,
-            // but never has two of them in one run.
+            // shows each of them, in the same order, and may part more, but
+            // never has two of them in one run.
             QHash<QString, int> runOf;
+            QStringList indexWords, shownWords;
             const QList<QStringList> indexed = runs(FeedParser::plainText(out, FeedParser::InlineTags::Join));
             for (int k = 0; k < indexed.size(); ++k)
-                for (const QString &each : indexed.at(k))
+                for (const QString &each : indexed.at(k)) {
                     runOf.insert(each, k);
+                    indexWords << each;
+                }
             QTextDocument document;
             document.setHtml(out);
-            for (const QStringList &shown : runs(document.toPlainText()))
+            for (const QStringList &shown : runs(document.toPlainText())) {
+                shownWords << shown;
                 for (int k = 1; k < shown.size(); ++k)
                     QVERIFY2(runOf.value(shown.at(k - 1), -1) == runOf.value(shown.at(k), -2),
                              qPrintable(html + " -> " + out));
+            }
+            QVERIFY2(shownWords == indexWords, qPrintable(html + " -> " + out));
         }
     }
 
@@ -11794,6 +11894,10 @@ private slots:
                                              + QString("<b></b>").repeated((n - 256) / 7);
         QTest::newRow("closed early again") << "<p>" + QString("<b>").repeated(Sanitizer::maxDepth - 2)
                                                    + QString("<p>x</p>").repeated((n - 256) / 8);
+        // Text Qt would drop in a table, and blanks before it.
+        QTest::newRow("loose table text") << QString("<table>x").repeated(n / 8);
+        QTest::newRow("loose row text") << "<table>" + QString("<tr>x").repeated(n / 5);
+        QTest::newRow("blanks in a table") << "<table>" + QString(" <!---->").repeated(n / 8) + "x";
     }
 
     void sanitizerStaysFastOnHostileInput()
@@ -17404,6 +17508,63 @@ private slots:
         QStringList listed = titlesOf(store.articles(filter));
         listed.sort();
         QCOMPARE(listed, (QStringList{"Text li", "Text p"}));
+    }
+
+    // A feed that writes words in a table outside its cells, as
+    // `<table><tr>crypto<td>...`, has the reader show them, where Qt dropped
+    // them while the rules, the search, and saved views read them: a rule
+    // for each word finds its article, and the search does too, and what
+    // they read stays as it was, so no stored article needs reading again.
+    void looseTableTextIsShownAsTheRulesRead()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        using KeywordFilter::Target;
+        using KeywordFilter::Type;
+        const QList<std::pair<QByteArray, QByteArray>> tables{
+            {"&lt;table&gt;&lt;tr&gt;crypto&lt;td&gt;cell&lt;/td&gt;&lt;/tr&gt;&lt;/table&gt;", "row"},
+            {"&lt;table&gt;\n  &lt;tbody&gt;bitcoin\n  &lt;tr&gt;&lt;td&gt;cell&lt;/td&gt;&lt;/tr&gt;&lt;/tbody&gt;&lt;/table&gt;",
+             "body"}};
+        // The words are in the content alone: the summary, which the rules
+        // and the search read too, holds neither.
+        QByteArray xml = "<rss xmlns:content=\"http://purl.org/rss/1.0/modules/content/\"><channel>";
+        for (const auto &[html, name] : tables)
+            xml += "<item><guid>" + name + "</guid><title>Text " + name
+                   + "</title><description>Summary</description><content:encoded>" + html
+                   + "</content:encoded></item>";
+        xml += "<item><guid>cells</guid><title>Cells</title><description>Summary</description>"
+               "<content:encoded>&lt;table&gt;\n&lt;tr&gt;\n&lt;td&gt;cell&lt;/td&gt;\n&lt;/tr&gt;\n&lt;/table&gt;"
+               "</content:encoded></item></channel></rss>";
+        const auto parsed = FeedParser::parse(xml, QUrl("https://a.example.com/feed"));
+        QVERIFY(parsed && parsed->items.size() == 3);
+        const QStringList shown{"crypto cell", "bitcoin cell", "cell"};
+        for (int i = 0; i < shown.size(); ++i) {
+            QCOMPARE(parsed->items.at(i).summary, QString("Summary"));
+            QTextDocument document;
+            document.setHtml(Sanitizer::toRichText(parsed->items.at(i).content, QUrl("https://a.example.com/")));
+            QCOMPARE(document.toPlainText().simplified(), shown.at(i));
+        }
+        const qint64 feed = store.addFeed("https://a.example.com/feed", "A");
+        QCOMPARE(store.saveItems(feed, parsed->items), 3);
+        const QString flags = "SELECT filter_flags FROM items WHERE guid = '%1'";
+        for (const Type type : {Type::Contains, Type::Word}) {
+            QVERIFY(store.setFilterRules(
+                {filterRule("crypto", Target::Any, type, KeywordFilter::Action::Highlight),
+                 filterRule("bitcoin", Target::Any, type, KeywordFilter::Action::MarkRead)}));
+            QCOMPARE(rawCount(path, flags.arg("row")), 2);
+            QCOMPARE(rawCount(path, flags.arg("body")), 4);
+            QCOMPARE(rawCount(path, flags.arg("cells")), 0);
+        }
+        QCOMPARE(searchTitles(store, "crypto"), QStringList{"Text row"});
+        QCOMPARE(searchTitles(store, "bitcoin"), QStringList{"Text body"});
+        QStringList found = searchTitles(store, "cell");
+        found.sort();
+        QCOMPARE(found, (QStringList{"Cells", "Text body", "Text row"}));
+        ArticleFilter filter;
+        filter.includeWords = {"crypto"};
+        QCOMPARE(titlesOf(store.articles(filter)), QStringList{"Text row"});
     }
 
     // A slot released on another thread is given back on the Fetcher's.

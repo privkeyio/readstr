@@ -9,6 +9,7 @@
 #include <functional>
 
 #include "feedparser.h"
+#include "keywordfilter.h"
 
 namespace {
 // The bidirectional formatting characters that act on a span of text, not the
@@ -320,6 +321,22 @@ public:
                 m_qtText = m_qtLine = true;
                 break;
             }
+        // Spaces, and format characters the filter rules ignore as
+        // invisible, right after a table's or a row's start tag hold no word,
+        // so they get no tag before them, and what follows them is still
+        // loose. Any other character, a format character the rules read
+        // (U+0600, U+FFFB) or a mark they ignore (U+034F), gets one.
+        const bool loose = m_out.size() == m_looseAt;
+        bool shown = false;
+        if (loose) {
+            const QList<uint> points = QStringView(decoded).toUcs4();
+            shown = std::any_of(points.cbegin(), points.cend(), [](uint point) {
+                return !QChar::isSpace(point)
+                       && !(KeywordFilter::isInvisible(point) && QChar::category(point) == QChar::Other_Format);
+            });
+        }
+        if (shown)
+            keepLooseText();
         // The reader wraps a pre's text, blanks and all, and Qt's line
         // layout never finishes on 65,536 blanks in a row there, so a long
         // run of them breaks too. Elsewhere Qt collapses them.
@@ -362,6 +379,8 @@ public:
             m_full = true;
         }
         m_out += escaped;
+        if (loose && !shown)
+            m_looseAt = m_out.size();
     }
 
     bool full() const { return m_full || m_out.size() > Sanitizer::maxOutputLength; }
@@ -476,6 +495,18 @@ private:
             return;
         m_out += QLatin1String("<br>");
         boundary();
+    }
+
+    // Qt drops the text right after a table's or a row's start tag, up to
+    // the next tag, where the filter rules and the search read it:
+    // `<table><tr>cry<td>pto</td></tr></table>` showed "pto" alone. An empty
+    // inline tag before it, which parts no words in what they read, makes it
+    // text Qt keeps, where it was written, so what they read stays as it
+    // was, but where the output reaches Sanitizer::maxOutputLength. Tables
+    // with no such text come out as they were.
+    void keepLooseText() {
+        if (m_out.size() == m_looseAt)
+            m_out += QLatin1String("<b></b>");
     }
 
     static bool continuesQtBlock(const QString &name) {
@@ -710,6 +741,8 @@ private:
         m_open << tag.name;
         m_early << false;
         m_out += opening;
+        if (tag.name == QLatin1String("table") || tag.name == QLatin1String("tr"))
+            m_looseAt = m_out.size();
         if (!inlines.contains(tag.name)) {
             boundary();
             // After the end of a block, though, Qt starts one here.
@@ -1000,9 +1033,10 @@ private:
         const QString padding = m_imageLabels ? QString() : QStringLiteral(" ");
         partFromQtBlock();
         // Inside a link the label is part of that link already.
-        if (shownOpen(QStringLiteral("a")))
+        if (shownOpen(QStringLiteral("a"))) {
+            keepLooseText();
             m_out += padding + label.toHtmlEscaped() + padding;
-        else
+        } else
             m_out += padding + QLatin1String("<a href=\"") + url.toHtmlEscaped() + QLatin1String("\">")
                      + label.toHtmlEscaped() + QLatin1String("</a>") + padding;
         m_boundary = false;
@@ -1062,6 +1096,9 @@ private:
     int m_cells = 0;
     // Whether the open table has shown a cell; Qt drops one that has none.
     bool m_tableCell = false;
+    // The end of the output when it last ended in a table's or a row's
+    // start tag and blanks, whose text Qt drops (see keepLooseText()).
+    qsizetype m_looseAt = -1;
 };
 
 // Reads the tag starting at html[i] == '<' (a start or end tag whose name
