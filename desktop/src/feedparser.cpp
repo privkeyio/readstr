@@ -11,6 +11,7 @@
 #include <QXmlStreamReader>
 #include <QXmlStreamWriter>
 
+#include <algorithm>
 #include <iterator>
 
 #include "keywordfilter.h"
@@ -56,10 +57,11 @@ using FeedParser::summarize;
 // Items need a stable key for de-duplication. Feeds without guid, id, or link
 // are keyed by their title and content instead.
 // A key built from text with a lone surrogate (the link, or the hash of the
-// title and content) is built from the U+FFFD readText() and jsonText() give
-// for it, so an item keyed that way is added once more after an upgrade. That
-// is accepted: its old key came from text the library never kept (the link
-// had "%ED%A0%80" for it, and the hash was of the text without it).
+// title and content) is built from the U+FFFD readText(), readInnerXml(), and
+// jsonText() give for it, so an item keyed that way is added once more after
+// an upgrade. That is accepted: its old key came from text the library never
+// kept (the link had "%ED%A0%80" for it, and the hash was of the text without
+// it).
 void finishItem(ParsedItem &item) {
     if (item.guid.isEmpty())
         item.guid = item.url;
@@ -76,9 +78,49 @@ QString escapeHtml(const QString &text) { return text.toHtmlEscaped(); }
 // to one, or one encoded in UTF-8, is refused). Each is made U+FFFD here, as
 // the library would store it, so the summary made from the item's HTML, and
 // every pass over its text, reads what the reader shows. Links and xml:base
-// are made so in webLink() and baseOf(); readInnerXml()'s writer drops one.
+// are made so in webLink() and baseOf(), and xhtml content in readInnerXml().
 QString readText(QXmlStreamReader &xml) {
     return KeywordFilter::wellFormed(xml.readElementText(QXmlStreamReader::IncludeChildElements));
+}
+
+// QXmlStreamWriter drops a lone surrogate from character data and attribute
+// values, so those are written as U+FFFD here; one it passes on as written
+// (in CDATA, a comment, or a processing instruction) is made U+FFFD in
+// readInnerXml(). Other tokens, and start tags without one, are copied as
+// before. A start tag in a namespace declared outside the content gets the
+// declaration of the prefix the writer makes up for it, which a copied one
+// lacks.
+void writeToken(QXmlStreamWriter &writer, const QXmlStreamReader &xml) {
+    using KeywordFilter::wellFormed;
+    if (xml.isCharacters() && !xml.isCDATA()) {
+        writer.writeCharacters(wellFormed(xml.text().toString()));
+        return;
+    }
+    const auto attributes = xml.attributes();
+    const auto lone = [](const QXmlStreamAttribute &attribute) {
+        const QString value = attribute.value().toString();
+        return wellFormed(value) != value;
+    };
+    if (!xml.isStartElement() || std::none_of(attributes.cbegin(), attributes.cend(), lone)) {
+        writer.writeCurrentToken(xml);
+        return;
+    }
+    // Ends the open start tag, so these declarations go on this element.
+    writer.writeCharacters(QString());
+    for (const auto &declaration : xml.namespaceDeclarations()) {
+        if (declaration.prefix().isEmpty())
+            writer.writeDefaultNamespace(declaration.namespaceUri().toString());
+        else
+            writer.writeNamespace(declaration.namespaceUri().toString(), declaration.prefix().toString());
+    }
+    writer.writeStartElement(xml.namespaceUri().toString(), xml.name().toString());
+    for (const auto &attribute : attributes) {
+        const QString value = wellFormed(attribute.value().toString());
+        if (attribute.namespaceUri().isEmpty())
+            writer.writeAttribute(attribute.qualifiedName().toString(), value);
+        else
+            writer.writeAttribute(attribute.namespaceUri().toString(), attribute.name().toString(), value);
+    }
 }
 
 // Atom text constructs: type "xhtml" holds markup as child elements, so it is
@@ -95,9 +137,9 @@ QString readInnerXml(QXmlStreamReader &xml) {
             ++depth;
         else if (xml.isEndElement())
             --depth;
-        writer.writeCurrentToken(xml);
+        writeToken(writer, xml);
     }
-    return out;
+    return KeywordFilter::wellFormed(out);
 }
 
 struct AtomText {

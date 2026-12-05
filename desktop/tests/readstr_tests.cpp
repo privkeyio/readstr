@@ -8674,8 +8674,7 @@ private slots:
         const ParsedItem &entry = atomFeed->items.at(0);
         QCOMPARE(entry.title, "a" + replacement);
         QCOMPARE(entry.url, QString("https://a.example/d%EF%BF%BD/e%EF%BF%BD"));
-        // Copying out xhtml content, QXmlStreamWriter drops each one.
-        QVERIFY(entry.content.contains("bc<a href=\"f\">g</a>"));
+        QVERIFY(entry.content.contains("b" + replacement + "c<a href=\"f" + replacement + "\">g</a>"));
         QCOMPARE(entry.summary, FeedParser::plainText(entry.content));
 
         using KeywordFilter::wellFormed;
