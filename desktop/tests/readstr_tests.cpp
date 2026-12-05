@@ -3791,6 +3791,47 @@ private slots:
         QCOMPARE(FeedParser::plainText("a<b>c<script>no</script>d", join), QString("ac d"));
     }
 
+    // A JSON "\ud800" escape gives a lone surrogate, in which
+    // QRegularExpression matches nothing, so no reference in such text was
+    // decoded: `\uD800&amp;` showed "&amp;" and the search read "&amp;amp;".
+    // The references are decoded around one as anywhere else, the surrogate
+    // left as written, and the reader shows what the rules and search read.
+    void decodesEntitiesAroundLoneSurrogates_data()
+    {
+        const QChar high(0xD800), low(0xDC00);
+        QTest::addColumn<QString>("input");
+        QTest::addColumn<QString>("decoded");
+        QTest::newRow("high first") << high + QString("AT&amp;T") << high + QString("AT&T");
+        QTest::newRow("low first") << low + QString("&lt;b&gt;") << low + QString("<b>");
+        QTest::newRow("middle") << QString("a&amp;") + high + "b&quot;" << QString("a&") + high + "b\"";
+        QTest::newRow("at the end") << QString("caf&eacute;&#x263A;") + low << QString("café☺") + low;
+        QTest::newRow("before a reference") << high + QString("&amp;") << high + QString("&");
+        QTest::newRow("after a reference") << QString("&#38;") + low << QString("&") + low;
+        QTest::newRow("inside a reference") << QString("&am") + high + "p; &amp;" << QString("&am") + high + "p; &";
+        QTest::newRow("reversed halves") << low + QString("&mdash;") + high << low + QString("—") + high;
+        QTest::newRow("beside a pair") << high + QString("\U0001F600&gt;") << high + QString("\U0001F600>");
+        QTest::newRow("unknown name") << high + QString("&bogus; &amp;") << high + QString("&bogus; &");
+    }
+
+    void decodesEntitiesAroundLoneSurrogates()
+    {
+        QFETCH(QString, input);
+        QFETCH(QString, decoded);
+        using KeywordFilter::wellFormed;
+        QCOMPARE(FeedParser::decodeEntities(input), decoded);
+        QCOMPARE(FeedParser::decodeEntities(wellFormed(input)), wellFormed(decoded));
+        QCOMPARE(FeedParser::plainText("<p>" + input + "</p>"), FeedParser::cleanText(decoded));
+        // The sanitizer decodes each run of text alone, and escapes it again.
+        const QUrl base("https://blog.example.com/");
+        const QString sanitized = Sanitizer::toRichText("<p>" + input + "</p>", base);
+        QCOMPARE(wellFormed(sanitized), Sanitizer::toRichText("<p>" + wellFormed(input) + "</p>", base));
+        QTextDocument document;
+        document.setHtml(sanitized);
+        QCOMPARE(wellFormed(document.toPlainText()).simplified(),
+                 wellFormed(FeedParser::plainText(sanitized, FeedParser::InlineTags::Join)).simplified());
+        QCOMPARE(FeedParser::decodeAddedLatin1Entities(input), QString(input).replace("&eacute;", "é"));
+    }
+
     // Each of these took quadratic time with a regular expression.
     void plainTextStaysFastOnHostileMarkup()
     {
@@ -8444,6 +8485,213 @@ private slots:
         QVERIFY(store.setFilterRules({filterRule("needle", Target::Content)}));
         QCOMPARE(rawCount(path, link), 0);
         QCOMPARE(rawCount(path, own), 1);
+    }
+
+    // JSON Feed and Nostr events keep a "\ud800" escape as a lone surrogate,
+    // in which QRegularExpression matches nothing, so the summary made from
+    // an item's HTML kept "AT&amp;T says &lt;b&gt;" where the reader shows
+    // "AT&T says <b>", and a rule, the search, and a saved view found "amp"
+    // in it. Its text arrives with U+FFFD for each, as the library stores it,
+    // so everything that reads it reads what the reader shows. A row stored
+    // before keeps its summary until the item is fetched again while still in
+    // its feed, or, for a Nostr article, until its author publishes a new
+    // revision.
+    void storeReadsTextWithLoneSurrogatesAsTheReaderShowsIt()
+    {
+        const QString replacement(QChar(QChar::ReplacementCharacter));
+        const QByteArray json = "{\"version\": \"https://jsonfeed.org/version/1.1\", \"title\": \"F\\udc00\","
+                                " \"items\": [{\"id\": \"lone\", \"title\": \"Lone x\\ud800\\u202e\\udc00y\","
+                                " \"content_html\":"
+                                " \"<p>\\ud800</p><p>AT&amp;T says &lt;b&gt; for&nbsp;sure\\udc00</p>\"},"
+                                " {\"id\": \"plain\", \"title\": \"Plain\","
+                                " \"content_html\": \"<p>AT&amp;T says nothing</p>\"}]}";
+        const auto parsed = FeedParser::parse(json, QUrl("https://a.example/"));
+        QVERIFY(parsed);
+        QCOMPARE(parsed->title, "F" + replacement);
+        const ParsedItem &lone = parsed->items.at(0);
+        // Dropping the override between the two halves pairs no two.
+        QCOMPARE(lone.title, "Lone x" + replacement + replacement + "y");
+        QCOMPARE(lone.content,
+                 "<p>" + replacement + "</p><p>AT&amp;T says &lt;b&gt; for&nbsp;sure" + replacement + "</p>");
+        const QString shown = replacement + " AT&T says <b> for sure" + replacement;
+        QCOMPARE(lone.summary, shown);
+        QCOMPARE(parsed->items.at(1).summary, QString("AT&T says nothing"));
+
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        const qint64 feed = store.addFeed("https://a.example/feed.json", "F");
+        using namespace KeywordFilter;
+        QVERIFY(store.setFilterRules({filterRule("amp", Target::Content, Type::Word),
+                                      filterRule("lt", Target::Content, Type::Word)}));
+        QCOMPARE(store.saveItems(feed, parsed->items), 2);
+        const QString loneFlags = "SELECT filter_flags FROM items WHERE guid = 'lone'";
+        QCOMPARE(rawCount(path, loneFlags), 0);
+        const QList<Article> articles = store.articles({});
+        QCOMPARE(articles.size(), 2);
+        const Article stored = articles.at(0).guid == "lone" ? articles.at(0) : articles.at(1);
+        QCOMPARE(stored.summary, shown);
+        QTextDocument document;
+        document.setHtml(Sanitizer::toRichText(stored.content, QUrl(stored.url)));
+        QCOMPARE(document.toPlainText().simplified(), shown);
+
+        QVERIFY(searchTitles(store, "amp").isEmpty());
+        QVERIFY(searchTitles(store, "lt").isEmpty());
+        QCOMPARE(searchTitles(store, "sure"), QStringList{stored.title});
+        QCOMPARE(searchTitles(store, "says").size(), 2);
+        ArticleFilter view;
+        view.includeWords = {"amp"};
+        QVERIFY(store.articles(view).isEmpty());
+        view.includeWords = {"AT&T says <b>"};
+        QCOMPARE(store.articles(view).size(), 1);
+        view.includeWords.clear();
+        view.excludeWords = {"gt"};
+        QCOMPARE(store.articles(view).size(), 2);
+        // A pass over the library reads it alike.
+        QVERIFY(store.setFilterRules({filterRule("amp", Target::Content, Type::Word, Action::Highlight)}));
+        QCOMPARE(rawCount(path, loneFlags), 0);
+        QVERIFY(store.setFilterRules({filterRule("says <b> for sure" + replacement, Target::Content)}));
+        QCOMPARE(rawCount(path, loneFlags), 1);
+        QCOMPARE(rawCount(path, "SELECT filter_flags FROM items WHERE guid = 'plain'"), 0);
+
+        // A Nostr long-form article's summary, made from its Markdown, shows
+        // the U+FFFD the reader shows; a video's paragraphs are still parted.
+        const QChar high(0xD800), low(0xDC00);
+        const QString markdown = QString("AT&amp;T says &lt;b&gt; ") + high + " end";
+        const auto longForm = NostrEvent::fromJson(signedEvent(
+            NostrSource::longFormKind, markdown,
+            {{"d", "lone"}, {"title", QString("x") + high + QChar(0x202E) + low + "y"}}, 1700000000));
+        QVERIFY(longForm && longForm->verify());
+        QCOMPARE(longForm->content, markdown);
+        const QList<ParsedItem> notes = NostrSource::longForm({*longForm}, "Ada");
+        QCOMPARE(notes.size(), 1);
+        QCOMPARE(notes.at(0).title, "x" + replacement + replacement + "y");
+        QCOMPARE(notes.at(0).content, KeywordFilter::wellFormed(markdown));
+        QCOMPARE(notes.at(0).summary, "AT&T says <b> " + replacement + " end");
+        QCOMPARE(notes.at(0).summary, FeedParser::cleanText(Markdown::plainText(notes.at(0).content)));
+        QCOMPARE(store.saveItems(feed, notes), 1);
+        const QString longFormFlags = "SELECT filter_flags FROM items WHERE address LIKE '%:lone'";
+        QCOMPARE(rawCount(path, longFormFlags), 0);
+        QVERIFY(store.setFilterRules({filterRule("says <b> " + replacement + " end", Target::Content)}));
+        QCOMPARE(rawCount(path, longFormFlags), 1);
+        QVERIFY(searchTitles(store, "amp").isEmpty());
+
+        const auto video = NostrEvent::fromJson(
+            signedEvent(NostrSource::videoKind, QString("first\n\n") + high + "second &amp;", {}, 1700000000));
+        QVERIFY(video);
+        const QList<ParsedItem> videos = NostrSource::videos({*video}, "Ada");
+        QCOMPARE(videos.size(), 1);
+        QCOMPARE(videos.at(0).content, "<p>first</p><p>" + replacement + "second &amp;amp;</p>");
+        QCOMPARE(videos.at(0).summary, "first " + replacement + "second &amp;");
+    }
+
+    // An item keyed by its link or by the hash of its title and content is
+    // keyed by the U+FFFD the library keeps for a "\ud800" escape: the hash
+    // was of the text without it and the link had "%ED%A0%80" for it, so such
+    // an item is added once more after an upgrade, which is accepted.
+    void jsonFeedKeysItemsByTheTextTheLibraryKeeps()
+    {
+        const QChar high(0xD800);
+        const QString replacement(QChar(QChar::ReplacementCharacter));
+        const QByteArray json = "{\"version\": \"https://jsonfeed.org/version/1.1\", \"title\": \"F\","
+                                " \"items\": [{\"title\": \"t\", \"content_html\": \"c\\uD800d\"},"
+                                " {\"url\": \"https://a.example/p\\uD800q\"}]}";
+        const auto parsed = FeedParser::parse(json, QUrl("https://a.example/"));
+        QVERIFY(parsed);
+        QCOMPARE(parsed->items.size(), 2);
+        const ParsedItem &hashed = parsed->items.at(0);
+        QCOMPARE(hashed.content, "c" + replacement + "d");
+        QCOMPARE(hashed.guid, FeedParser::fallbackGuid("t", "c" + replacement + "d"));
+        QVERIFY(hashed.guid != FeedParser::fallbackGuid("t", QString("c") + high + "d"));
+        const ParsedItem &linked = parsed->items.at(1);
+        QCOMPARE(linked.url, QString("https://a.example/p%EF%BF%BDq"));
+        QCOMPARE(linked.guid, linked.url);
+        QVERIFY(!linked.guid.contains("%ED%A0%80", Qt::CaseInsensitive));
+    }
+
+    // QXmlStreamReader passes on a surrogate that is not half of a pair when
+    // a UTF-16 or UTF-32 document holds one as written, and refuses one only
+    // as a character reference or as UTF-8. Every field read from such a
+    // feed holds U+FFFD for it, as one from JSON Feed does, so the summary,
+    // the link, and the keys read what the library keeps.
+    void xmlFeedsReadLoneSurrogatesAsReplacementCharacters_data()
+    {
+        QTest::addColumn<bool>("bigEndian");
+        QTest::addColumn<bool>("declared");
+        QTest::newRow("UTF-16LE") << false << false;
+        QTest::newRow("UTF-16BE") << true << false;
+        QTest::newRow("UTF-16LE, declared") << false << true;
+        QTest::newRow("UTF-16BE, declared") << true << true;
+    }
+
+    void xmlFeedsReadLoneSurrogatesAsReplacementCharacters()
+    {
+        QFETCH(bool, bigEndian);
+        QFETCH(bool, declared);
+        const QChar high(0xD800), low(0xDC00), override(0x202E);
+        const QString replacement(QChar(QChar::ReplacementCharacter));
+        // With a byte-order mark, so the units are read as written.
+        const auto utf16 = [&](const QString &text) {
+            QByteArray bytes;
+            for (const QChar character : QString(QChar(0xFEFF)) + text) {
+                const char16_t unit = character.unicode();
+                const char first = char(bigEndian ? unit >> 8 : unit & 0xFF);
+                const char second = char(bigEndian ? unit & 0xFF : unit >> 8);
+                bytes.append(first).append(second);
+            }
+            return bytes;
+        };
+        const QString declaration = declared ? "<?xml version=\"1.0\" encoding=\"UTF-16\"?>" : "";
+        const QString rss = declaration + "<rss version=\"2.0\"><channel><title>F" + low + "</title><item><title>x"
+                            + high + override + low + "y</title><link>https://a.example/p" + high
+                            + "q</link><description>&lt;p&gt;AT&amp;amp;T" + high
+                            + "&lt;/p&gt;</description></item><item><title>t</title><description>c" + high
+                            + "d</description></item></channel></rss>";
+        const auto feed = FeedParser::parse(utf16(rss), QUrl("https://a.example/"));
+        QVERIFY(feed);
+        QCOMPARE(feed->title, "F" + replacement);
+        QCOMPARE(feed->items.size(), 2);
+        const ParsedItem &linked = feed->items.at(0);
+        // Dropping the override between the two halves pairs no two.
+        QCOMPARE(linked.title, "x" + replacement + replacement + "y");
+        QCOMPARE(linked.url, QString("https://a.example/p%EF%BF%BDq"));
+        QCOMPARE(linked.guid, linked.url);
+        QCOMPARE(linked.content, "<p>AT&amp;T" + replacement + "</p>");
+        QCOMPARE(linked.summary, "AT&T" + replacement);
+        const ParsedItem &hashed = feed->items.at(1);
+        QCOMPARE(hashed.content, "c" + replacement + "d");
+        QCOMPARE(hashed.guid, FeedParser::fallbackGuid("t", "c" + replacement + "d"));
+
+        const QString atom = declaration + "<feed xmlns=\"http://www.w3.org/2005/Atom\" xml:base=\"https://a.example/d"
+                             + high + "/\"><title>F</title><entry><title type=\"html\">a" + low
+                             + "</title><link href=\"e" + high
+                             + "\"/><content type=\"xhtml\"><div xmlns=\"http://www.w3.org/1999/xhtml\">b" + high
+                             + "c<a href=\"f" + low + "\">g</a></div></content></entry></feed>";
+        const auto atomFeed = FeedParser::parse(utf16(atom), QUrl("https://a.example/"));
+        QVERIFY(atomFeed);
+        QCOMPARE(atomFeed->items.size(), 1);
+        const ParsedItem &entry = atomFeed->items.at(0);
+        QCOMPARE(entry.title, "a" + replacement);
+        QCOMPARE(entry.url, QString("https://a.example/d%EF%BF%BD/e%EF%BF%BD"));
+        // Copying out xhtml content, QXmlStreamWriter drops each one.
+        QVERIFY(entry.content.contains("bc<a href=\"f\">g</a>"));
+        QCOMPARE(entry.summary, FeedParser::plainText(entry.content));
+
+        using KeywordFilter::wellFormed;
+        for (const ParsedFeed &parsed : {*feed, *atomFeed}) {
+            QCOMPARE(parsed.title, wellFormed(parsed.title));
+            for (const ParsedItem &item : parsed.items)
+                for (const QString &field : {item.guid, item.title, item.url, item.author, item.content, item.summary})
+                    QCOMPARE(field, wellFormed(field));
+        }
+
+        // As a character reference, or as UTF-8, one is refused.
+        for (const QByteArray &refused :
+             {QByteArray("<rss><channel><title>a&#xD800;b</title></channel></rss>"),
+              QByteArray("<rss><channel><title>a&#55296;b</title></channel></rss>"),
+              QByteArray("<rss><channel><title>a\xED\xA0\x80" "b</title></channel></rss>")})
+            QVERIFY(!FeedParser::parse(refused, QUrl("https://a.example/")));
     }
 
     // A pass that fails after some batches were written still shows them.
@@ -17364,6 +17612,10 @@ private slots:
     void plainToRichTextShowsControlsAsSpaces()
     {
         QCOMPARE(Sanitizer::plainToRichText(QString(u"cry\uFFFEpto\u0001x\tz")), QString("<p>cry pto x\tz</p>"));
+        // A lone surrogate shows as U+FFFD, and dropping an override between
+        // two lone halves pairs no two.
+        const QString lone = QString("x") + QChar(0xD800) + QChar(0x202E) + QChar(0xDC00) + "y";
+        QCOMPARE(Sanitizer::plainToRichText(lone), QString(u"<p>x\uFFFD\uFFFDy</p>"));
     }
 
     // A feed that splits a word with a control character, as "cry&#1;pto"
