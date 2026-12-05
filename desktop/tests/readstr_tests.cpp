@@ -11614,6 +11614,15 @@ private slots:
                                                               << "<table></table><dt><b></b>cry<br>pto</dt>";
         QTest::newRow("cell after a flat row past a stray end") << "<table><dt><tr></td></tr><td>cry</td>pto"
                                                                 << "<table></table><dt>crypto</dt>";
+        // A row's end ends the cell opened in it past a stray cell end, a
+        // new row ends the one still open, and the end of a tag holding a
+        // row ends that row, as in a table Qt had kept open.
+        QTest::newRow("flat row end past a stray end and a cell") << "<table><dt><tr></td><td>cry</tr>pto"
+                                                                  << "<table></table><dt>cry<br>pto</dt>";
+        QTest::newRow("flat row after a flat row") << "<table><dt><tr><tr></tr><td>cry</td>pto"
+                                                   << "<table></table><dt>crypto</dt>";
+        QTest::newRow("flat row in an inline tag") << "<table><dt><b><tr>y</b><td>cry</td>pto"
+                                                   << "<table></table><dt><b>y</b><br>crypto</dt>";
     }
 
     void sanitizerPartsWhatQtRunsOn()
@@ -17358,15 +17367,19 @@ private slots:
         const QList<std::pair<QByteArray, QByteArray>> nestings{
             {"&lt;p&gt;&lt;p&gt;&lt;/p&gt;cry&lt;/p&gt;pto", "p"},
             {"&lt;li&gt;&lt;li&gt;&lt;/li&gt;cry&lt;/li&gt;pto", "li"}};
-        QByteArray xml = "<rss><channel>";
+        // The words are in the content alone: the summary, which the rules
+        // and the search read too, holds neither.
+        QByteArray xml = "<rss xmlns:content=\"http://purl.org/rss/1.0/modules/content/\"><channel>";
         for (const auto &[html, name] : nestings)
-            xml += "<item><guid>" + name + "</guid><title>Text " + name + "</title><description>" + html
-                   + "</description></item>";
-        xml += "<item><guid>whole</guid><title>Whole</title><description>crypto</description></item>"
-               "</channel></rss>";
+            xml += "<item><guid>" + name + "</guid><title>Text " + name
+                   + "</title><description>Summary</description><content:encoded>" + html
+                   + "</content:encoded></item>";
+        xml += "<item><guid>whole</guid><title>Whole</title><description>Summary</description>"
+               "<content:encoded>crypto</content:encoded></item></channel></rss>";
         const auto parsed = FeedParser::parse(xml, QUrl("https://a.example.com/feed"));
         QVERIFY(parsed && parsed->items.size() == 3);
         for (int i = 0; i < nestings.size(); ++i) {
+            QCOMPARE(parsed->items.at(i).summary, QString("Summary"));
             QTextDocument document;
             document.setHtml(Sanitizer::toRichText(parsed->items.at(i).content, QUrl("https://a.example.com/")));
             QCOMPARE(document.toPlainText().simplified(), QString("cry pto"));

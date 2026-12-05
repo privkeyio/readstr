@@ -416,8 +416,6 @@ public:
         } else if (!m_flatOpen.isEmpty() && tableParts.contains(name)) {
             const qsizetype at = m_flatOpen.lastIndexOf(name);
             if (at >= 0) {
-                if (at == 0 && name == QLatin1String("tr"))
-                    m_earlyRowAt = -1;
                 m_flatOpen.resize(at);
                 separate();
             } else {
@@ -425,16 +423,8 @@ public:
                 // table's cell, row, or the table itself, and the tables
                 // left unclosed in there with it, as in a browser.
                 m_flatOpen.clear();
-                if (name != QLatin1String("td") && name != QLatin1String("th"))
-                    m_earlyRowAt = -1;
                 close(name);
             }
-        } else if (name == QLatin1String("tr") && m_flatOpen.isEmpty() && m_earlyRowAt >= 0) {
-            // The end of a row shown flat whose entry a stray cell end took
-            // from m_flatOpen: it still ends that row, as it would have
-            // ended the row in a table Qt had kept open.
-            m_earlyRowAt = -1;
-            separate();
         } else if (name == QLatin1String("figcaption") || name == QLatin1String("summary")) {
             endCaption(name);
         } else if (name == QLatin1String("rt")) {
@@ -624,20 +614,8 @@ private:
     void startTablePart(const Tag &tag) {
         const QString &name = tag.name;
         const qsizetype table = m_open.lastIndexOf(QLatin1String("table"));
-        // After Qt has closed the open table early, a row or cell would be
-        // a new table of its own, so its parts are shown flat too. A cell
-        // outside any row is only a separator, its end nothing, as it is
-        // in a table Qt still has open; so what the filter rules and the
-        // search read stays as it was, but where the output reaches
-        // Sanitizer::maxOutputLength.
-        if (!m_flatOpen.isEmpty()
-            || (table >= 0 && (name == QLatin1String("table") || m_early.at(table)))) {
-            const bool cell = name == QLatin1String("td") || name == QLatin1String("th");
-            const bool rowless = m_flatOpen.isEmpty() && cell && m_open.lastIndexOf(QLatin1String("tr")) < table
-                                 && m_earlyRowAt < 0;
-            if (m_flatOpen.isEmpty() && name == QLatin1String("tr"))
-                m_earlyRowAt = m_open.size();
-            if (!rowless && m_flatOpen.size() < Sanitizer::maxDepth)
+        if (!m_flatOpen.isEmpty() || (table >= 0 && name == QLatin1String("table"))) {
+            if (m_flatOpen.size() < Sanitizer::maxDepth)
                 m_flatOpen << name;
             separate();
             return;
@@ -645,7 +623,6 @@ private:
         if (name == QLatin1String("table")) {
             m_rows = 0;
             m_tableCell = false;
-            m_earlyRowAt = -1;
             open(tag);
             return;
         }
@@ -662,7 +639,7 @@ private:
                 return;
             }
             m_cells = 0;
-            open(tag);
+            openTablePart(tag, table);
             return;
         }
         const qsizetype row = m_open.lastIndexOf(QLatin1String("tr"));
@@ -675,8 +652,27 @@ private:
         if (cell > row)
             close(QString(m_open.at(cell)));
         const qsizetype before = m_open.size();
-        open(tag);
-        m_tableCell |= m_open.size() > before;
+        openTablePart(tag, table);
+        m_tableCell |= m_open.size() > before && !m_early.back();
+    }
+
+    // After Qt has closed the open table early, a row or cell would be a
+    // new table of its own, so it is shown as a line break and held in
+    // m_open as closed early from the start: it ends what it ended before,
+    // and what is opened inside it ends with it, so what the filter rules
+    // and the search read stays as it was, but where the output reaches
+    // Sanitizer::maxOutputLength.
+    void openTablePart(const Tag &tag, qsizetype table) {
+        if (!m_early.at(table)) {
+            open(tag);
+            return;
+        }
+        if (m_open.size() >= Sanitizer::maxDepth)
+            return;
+        m_open << tag.name;
+        m_early << true;
+        ++m_earlyCount;
+        separate();
     }
 
     void open(const Tag &tag) {
@@ -861,14 +857,8 @@ private:
         } else if (earlyBlock) {
             separate();
         }
-        if (!m_open.contains(QLatin1String("table"))) {
+        if (!m_open.contains(QLatin1String("table")))
             m_flatOpen.clear();
-            m_earlyRowAt = -1;
-        } else if (at < m_earlyRowAt) {
-            // Only what holds the row ends it; what was opened inside the
-            // row, which m_open holds from m_earlyRowAt on, does not.
-            m_earlyRowAt = -1;
-        }
         forgetClosed();
     }
 
@@ -1047,8 +1037,8 @@ private:
     bool m_inRp = false;
     QString m_out;
     QStringList m_open;
-    // Whether each tag in m_open was closed early by qtParent(), and how
-    // many were.
+    // Whether each tag in m_open was closed early by qtParent(), or opened
+    // so by openTablePart(), and how many were.
     QList<bool> m_early;
     qsizetype m_earlyCount = 0;
     bool m_boundary = true;
@@ -1072,9 +1062,6 @@ private:
     int m_cells = 0;
     // Whether the open table has shown a cell; Qt drops one that has none.
     bool m_tableCell = false;
-    // Once Qt has closed the open table early, where in m_open the row the
-    // author opened after that would be, while it is open, or -1.
-    qsizetype m_earlyRowAt = -1;
 };
 
 // Reads the tag starting at html[i] == '<' (a start or end tag whose name
