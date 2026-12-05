@@ -9,13 +9,21 @@
 #include <cmath>
 
 #include "fetcher.h"
+#include "keywordfilter.h"
 #include "markdown.h"
 #include "nip19.h"
 #include "sanitizer.h"
 
 namespace {
+// An event keeps a lone surrogate its JSON's "\ud800" escape gave, as its
+// signature needs. An article's text has U+FFFD for it, as the library stores
+// it, so the summary made from it reads what the reader shows, and cleanText()
+// pairs no two halves by dropping what parts them.
+using KeywordFilter::wellFormed;
+
 QString textField(const QJsonObject &object, const char *key, int maxLength) {
-    return FeedParser::cleanText(object.value(QLatin1String(key)).toString().left(maxLength * 2)).left(maxLength);
+    return FeedParser::cleanText(wellFormed(object.value(QLatin1String(key)).toString().left(maxLength * 2)))
+        .left(maxLength);
 }
 
 QString webLink(const QString &text) {
@@ -122,16 +130,16 @@ QList<ParsedItem> longForm(const QList<NostrEvent> &events, const QString &autho
         const QString d = event->tag(QStringLiteral("d"));
         ParsedItem item;
         item.guid = event->id;
-        item.title = FeedParser::cleanText(event->tag(QStringLiteral("title")).left(1000));
+        item.title = FeedParser::cleanText(wellFormed(event->tag(QStringLiteral("title")).left(1000)));
         if (item.title.isEmpty())
             item.title = QStringLiteral("Untitled");
         item.author = author;
-        item.content = event->content;
-        const QString summary = FeedParser::cleanText(event->tag(QStringLiteral("summary")).left(4000));
+        item.content = wellFormed(event->content);
+        const QString summary = FeedParser::cleanText(wellFormed(event->tag(QStringLiteral("summary")).left(4000)));
         // With no summary of its own, the start of its text as the reader
         // shows it, so no link address or Markdown punctuation is in it.
         item.summary = FeedParser::summarize(
-            summary.isEmpty() ? FeedParser::cleanText(Markdown::plainText(event->content)) : summary);
+            summary.isEmpty() ? FeedParser::cleanText(Markdown::plainText(item.content)) : summary);
         item.published = publishedAt(*event);
         const QString naddr = Nip19::naddr(longFormKind, event->pubkey, d);
         if (!naddr.isEmpty())
@@ -150,13 +158,13 @@ QList<ParsedItem> videos(const QList<NostrEvent> &events, const QString &author)
             continue;
         ParsedItem item;
         item.guid = event.id;
-        item.title = FeedParser::cleanText(event.tag(QStringLiteral("title")).left(1000));
+        item.title = FeedParser::cleanText(wellFormed(event.tag(QStringLiteral("title")).left(1000)));
         if (item.title.isEmpty())
             item.title = QStringLiteral("Untitled Video");
         item.author = author;
         // Plain text, not Markdown: shown as written, its line breaks kept.
         item.content = Sanitizer::linesToRichText(event.content);
-        item.summary = FeedParser::summarize(FeedParser::cleanText(event.content.left(4000)));
+        item.summary = FeedParser::summarize(FeedParser::cleanText(wellFormed(event.content.left(4000))));
         item.published = publishedAt(event);
         const QString nevent = Nip19::nevent(event.id, event.pubkey, event.kind);
         if (!nevent.isEmpty())

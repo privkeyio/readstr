@@ -11,7 +11,10 @@
 #include <QXmlStreamReader>
 #include <QXmlStreamWriter>
 
+#include <algorithm>
 #include <iterator>
+
+#include "keywordfilter.h"
 
 namespace {
 const QString atomNamespace = QStringLiteral("http://www.w3.org/2005/Atom");
@@ -32,13 +35,13 @@ bool fail(QString *error, const QString &message) {
 // a few RSS feeds do too).
 QUrl baseOf(const QUrl &base, const QXmlStreamReader &xml) {
     const auto value = xml.attributes().value(xmlNamespace, QLatin1String("base"));
-    return value.isEmpty() ? base : base.resolved(QUrl(value.toString().trimmed()));
+    return value.isEmpty() ? base : base.resolved(QUrl(KeywordFilter::wellFormed(value.toString()).trimmed()));
 }
 
 // Only web links survive, so a feed cannot hand the window a javascript: or
 // file: URL to open.
 QString webLink(const QUrl &base, const QString &text) {
-    const QString trimmed = text.trimmed();
+    const QString trimmed = KeywordFilter::wellFormed(text).trimmed();
     if (trimmed.isEmpty())
         return {};
     const QUrl url = base.resolved(QUrl(trimmed));
@@ -53,6 +56,12 @@ using FeedParser::summarize;
 
 // Items need a stable key for de-duplication. Feeds without guid, id, or link
 // are keyed by their title and content instead.
+// A key built from text with a lone surrogate (the link, or the hash of the
+// title and content) is built from the U+FFFD readText(), readInnerXml(), and
+// jsonText() give for it, so an item keyed that way is added once more after
+// an upgrade. That is accepted: its old key came from text the library never
+// kept (the link had "%ED%A0%80" for it, and the hash was of the text without
+// it).
 void finishItem(ParsedItem &item) {
     if (item.guid.isEmpty())
         item.guid = item.url;
@@ -63,6 +72,56 @@ void finishItem(ParsedItem &item) {
 }
 
 QString escapeHtml(const QString &text) { return text.toHtmlEscaped(); }
+
+// A UTF-16 or UTF-32 document can hold a surrogate that is not half of a
+// pair, which QXmlStreamReader passes on as written (a character reference
+// to one, or one encoded in UTF-8, is refused). Each is made U+FFFD here, as
+// the library would store it, so the summary made from the item's HTML, and
+// every pass over its text, reads what the reader shows. Links and xml:base
+// are made so in webLink() and baseOf(), and xhtml content in readInnerXml().
+QString readText(QXmlStreamReader &xml) {
+    return KeywordFilter::wellFormed(xml.readElementText(QXmlStreamReader::IncludeChildElements));
+}
+
+// QXmlStreamWriter drops a lone surrogate from character data and attribute
+// values, so those are written as U+FFFD here; one it passes on as written
+// (in CDATA, a comment, or a processing instruction) is made U+FFFD in
+// readInnerXml(). Other tokens, and start tags without one, are copied as
+// before. A start tag in a namespace declared outside the content gets the
+// declaration of the prefix the writer makes up for it, which a copied one
+// lacks.
+void writeToken(QXmlStreamWriter &writer, const QXmlStreamReader &xml) {
+    using KeywordFilter::wellFormed;
+    if (xml.isCharacters() && !xml.isCDATA()) {
+        writer.writeCharacters(wellFormed(xml.text().toString()));
+        return;
+    }
+    const auto attributes = xml.attributes();
+    const auto lone = [](const QXmlStreamAttribute &attribute) {
+        const QString value = attribute.value().toString();
+        return wellFormed(value) != value;
+    };
+    if (!xml.isStartElement() || std::none_of(attributes.cbegin(), attributes.cend(), lone)) {
+        writer.writeCurrentToken(xml);
+        return;
+    }
+    // Ends the open start tag, so these declarations go on this element.
+    writer.writeCharacters(QString());
+    for (const auto &declaration : xml.namespaceDeclarations()) {
+        if (declaration.prefix().isEmpty())
+            writer.writeDefaultNamespace(declaration.namespaceUri().toString());
+        else
+            writer.writeNamespace(declaration.namespaceUri().toString(), declaration.prefix().toString());
+    }
+    writer.writeStartElement(xml.namespaceUri().toString(), xml.name().toString());
+    for (const auto &attribute : attributes) {
+        const QString value = wellFormed(attribute.value().toString());
+        if (attribute.namespaceUri().isEmpty())
+            writer.writeAttribute(attribute.qualifiedName().toString(), value);
+        else
+            writer.writeAttribute(attribute.namespaceUri().toString(), attribute.name().toString(), value);
+    }
+}
 
 // Atom text constructs: type "xhtml" holds markup as child elements, so it is
 // copied out as XML; "html" is escaped markup; "text" (the default) is plain.
@@ -78,9 +137,9 @@ QString readInnerXml(QXmlStreamReader &xml) {
             ++depth;
         else if (xml.isEndElement())
             --depth;
-        writer.writeCurrentToken(xml);
+        writeToken(writer, xml);
     }
-    return out;
+    return KeywordFilter::wellFormed(out);
 }
 
 struct AtomText {
@@ -94,14 +153,10 @@ AtomText readAtomText(QXmlStreamReader &xml) {
         const QString html = readInnerXml(xml);
         return {html, FeedParser::plainText(html)};
     }
-    const QString text = xml.readElementText(QXmlStreamReader::IncludeChildElements);
+    const QString text = readText(xml);
     if (type == "html" || type == "text/html")
         return {text, FeedParser::plainText(text)};
     return {escapeHtml(text), cleanText(text)};
-}
-
-QString readText(QXmlStreamReader &xml) {
-    return xml.readElementText(QXmlStreamReader::IncludeChildElements);
 }
 
 bool isRssElement(const QXmlStreamReader &xml, const char *name) {
@@ -344,9 +399,14 @@ std::optional<ParsedFeed> parseXml(const QByteArray &data, const QUrl &base, QSt
     return feed;
 }
 
+// A JSON string as text: a "\ud800" escape gives a lone surrogate, which is
+// made U+FFFD here, as the library would store it, so the summary made from
+// the item's HTML, and every pass over its text, reads what the reader shows.
+QString jsonText(const QJsonValue &value) { return KeywordFilter::wellFormed(value.toString()); }
+
 QString jsonString(const QJsonValue &value) {
     if (value.isString())
-        return value.toString();
+        return jsonText(value);
     if (value.isDouble())
         return QString::number(value.toDouble(), 'g', 17);
     return {};
@@ -355,7 +415,7 @@ QString jsonString(const QJsonValue &value) {
 QString jsonAuthor(const QJsonObject &object) {
     const QJsonArray authors = object.value("authors").toArray();
     const QJsonObject author = authors.isEmpty() ? object.value("author").toObject() : authors.first().toObject();
-    return cleanText(author.value("name").toString());
+    return cleanText(jsonText(author.value("name")));
 }
 
 std::optional<ParsedFeed> parseJson(const QByteArray &data, const QUrl &base, QString *error) {
@@ -371,9 +431,9 @@ std::optional<ParsedFeed> parseJson(const QByteArray &data, const QUrl &base, QS
     ParsedFeed feed;
     // JSON Feed keeps markup to content_html; titles, summaries, and
     // content_text are plain text.
-    feed.title = cleanText(object.value("title").toString());
-    feed.siteUrl = webLink(base, object.value("home_page_url").toString());
-    feed.description = summarize(cleanText(object.value("description").toString()));
+    feed.title = cleanText(jsonText(object.value("title")));
+    feed.siteUrl = webLink(base, jsonText(object.value("home_page_url")));
+    feed.description = summarize(cleanText(jsonText(object.value("description"))));
     for (const QJsonValue &value : object.value("items").toArray()) {
         if (feed.items.size() >= FeedParser::maxItems)
             break;
@@ -383,17 +443,17 @@ std::optional<ParsedFeed> parseJson(const QByteArray &data, const QUrl &base, QS
         const QJsonObject entry = value.toObject();
         ParsedItem item;
         item.guid = jsonString(entry.value("id")).trimmed();
-        item.title = cleanText(entry.value("title").toString());
-        item.url = webLink(base, entry.value("url").toString());
+        item.title = cleanText(jsonText(entry.value("title")));
+        item.url = webLink(base, jsonText(entry.value("url")));
         if (item.url.isEmpty())
-            item.url = webLink(base, entry.value("external_url").toString());
+            item.url = webLink(base, jsonText(entry.value("external_url")));
         item.author = jsonAuthor(entry);
         if (item.author.isEmpty())
             item.author = jsonAuthor(object);
-        const QString html = entry.value("content_html").toString();
-        const QString text = entry.value("content_text").toString();
+        const QString html = jsonText(entry.value("content_html"));
+        const QString text = jsonText(entry.value("content_text"));
         item.content = html.isEmpty() ? escapeHtml(text) : html;
-        const QString summary = entry.value("summary").toString();
+        const QString summary = jsonText(entry.value("summary"));
         QString plainSummary;
         if (!summary.isEmpty())
             plainSummary = cleanText(summary);
@@ -402,8 +462,9 @@ std::optional<ParsedFeed> parseJson(const QByteArray &data, const QUrl &base, QS
         else
             plainSummary = cleanText(text);
         item.summary = summarize(plainSummary);
-        const QString published = entry.value("date_published").toString();
-        item.published = FeedParser::parseDate(published.isEmpty() ? entry.value("date_modified").toString() : published);
+        const QString published = jsonText(entry.value("date_published"));
+        item.published =
+            FeedParser::parseDate(published.isEmpty() ? jsonText(entry.value("date_modified")) : published);
         finishItem(item);
         feed.items << item;
     }
@@ -552,7 +613,10 @@ QString decodeEntitiesWhere(const QString &text, Predicate decodes) {
     QString decoded;
     decoded.reserve(text.size());
     qsizetype last = 0;
-    auto matches = entity.globalMatch(text);
+    // QRegularExpression matches nothing in text holding a lone surrogate,
+    // so it reads a well-formed copy, the same length with each reference
+    // where the text has it; what lies between them is copied as written.
+    auto matches = entity.globalMatch(KeywordFilter::wellFormed(text));
     while (matches.hasNext()) {
         const auto match = matches.next();
         const QString name = match.captured(1);

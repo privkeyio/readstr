@@ -1225,8 +1225,9 @@ QUrl webUrl(const QString &href, const QUrl &base) {
 
 QString plainToRichText(const QString &text) {
     // A summary stored before FeedParser::cleanText() made U+FFFE a space
-    // may still hold one.
-    QString clean = withControlsAsSpaces(text.left(maxInputLength));
+    // may still hold one. Well-formed first, as linesToRichText() is, so
+    // dropping an override between two lone halves pairs no two.
+    QString clean = withControlsAsSpaces(KeywordFilter::wellFormed(text.left(maxInputLength)));
     clean.removeIf(isDirectionOverride);
     if (clean.isEmpty())
         return {};
@@ -1234,7 +1235,9 @@ QString plainToRichText(const QString &text) {
 }
 
 QString linesToRichText(const QString &text) {
-    QString clean = text.left(maxInputLength);
+    // Well-formed first: QRegularExpression parts no paragraph of text holding
+    // a lone surrogate, and dropping an override between two would pair them.
+    QString clean = KeywordFilter::wellFormed(text.left(maxInputLength));
     clean.removeIf(isDirectionOverride);
     clean.replace(QLatin1String("\r\n"), QLatin1String("\n"));
     QString out;
@@ -1249,7 +1252,9 @@ QString linesToRichText(const QString &text) {
 }
 
 QString toRichText(const QString &input, const QUrl &base, const Options &options) {
-    const QString html = input.left(options.maxInputLength);
+    // Lone surrogates as U+FFFD, as the library stores them: dropping a tag,
+    // an override, or an invisible character between two would pair them.
+    const QString html = KeywordFilter::wellFormed(input.left(options.maxInputLength));
     const qsizetype size = html.size();
     Writer writer(base, options.qtStyles, options.imageLabels, options.images);
     // Inside an element dropped with its content: its name and how deeply it
