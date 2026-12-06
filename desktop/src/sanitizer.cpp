@@ -99,6 +99,19 @@ QString withControlsAsSpaces(QString text) {
     return text;
 }
 
+// Qt lays out U+FFFC, the object replacement character, as an inline object,
+// and with no object behind it as nothing at all, so a feed could write
+// "cry&#xFFFC;pto" for the reader to show "crypto" where the filter rules,
+// the search, and saved views read two words, it being no letter. Each is
+// U+FFFD here, as a NUL is, which Qt draws as a glyph, or as a box with no
+// font to give one, so the reader shows a mark between the words the rules
+// read apart. Both are symbols to the rules and separators to the search's
+// tokenizer, so they read the same words as before. A title, and a summary
+// in the list, are plain text, where Qt draws U+FFFC as a box already.
+QString withObjectsReplaced(QString text) {
+    return text.replace(QChar::ObjectReplacementCharacter, QChar::ReplacementCharacter);
+}
+
 // Inside a pre Qt drops a carriage return and draws a form feed with no
 // width at all, so "cry&#13;pto" would show as "crypto" where the rules read
 // two words; and how wide it draws a vertical tab or NEL is up to the font.
@@ -193,7 +206,7 @@ QtStyle readQtStyle(const QString &style) {
 QString shortDescription(QString text) {
     text.replace(QChar(0), QChar(0xFFFD));
     text.removeIf(isDirectionOverride);
-    text = withControlsAsSpaces(std::move(text)).simplified();
+    text = withControlsAsSpaces(withObjectsReplaced(std::move(text))).simplified();
     if (text.size() > maxAltLength) {
         text.truncate(maxAltLength);
         // Never half of a surrogate pair.
@@ -306,7 +319,7 @@ public:
             return;
         QString decoded = FeedParser::decodeEntities(raw.toString());
         decoded.replace(QChar(0), QChar(0xFFFD));
-        decoded = withControlsAsSpaces(std::move(decoded));
+        decoded = withControlsAsSpaces(withObjectsReplaced(std::move(decoded)));
         const bool code = shownOpen(QStringLiteral("pre"));
         if (code)
             decoded = withPreformattedBreaks(std::move(decoded));
@@ -1225,9 +1238,11 @@ QUrl webUrl(const QString &href, const QUrl &base) {
 
 QString plainToRichText(const QString &text) {
     // A summary stored before FeedParser::cleanText() made U+FFFE a space
-    // may still hold one. Well-formed first, as linesToRichText() is, so
-    // dropping an override between two lone halves pairs no two.
-    QString clean = withControlsAsSpaces(KeywordFilter::wellFormed(text.left(maxInputLength)));
+    // may still hold one, and any may hold U+FFFC. Well-formed first, as
+    // linesToRichText() is, so dropping an override between two lone halves
+    // pairs no two.
+    QString clean =
+        withControlsAsSpaces(withObjectsReplaced(KeywordFilter::wellFormed(text.left(maxInputLength))));
     clean.removeIf(isDirectionOverride);
     if (clean.isEmpty())
         return {};
