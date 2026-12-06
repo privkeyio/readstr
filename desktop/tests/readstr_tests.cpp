@@ -17818,6 +17818,194 @@ private slots:
         QCOMPARE(titlesOf(store.articles(filter)), QStringList{"Text row"});
     }
 
+    // Qt lays out U+FFFC with no object behind it as nothing, so the reader
+    // would show "cry&#xFFFC;pto" as "crypto" while the rules, the search,
+    // and saved views read two words. U+FFFD is written for it, in the text,
+    // in a pre, in an image's description, in a summary, and in a Nostr
+    // article's Markdown, and the reader draws that with a width of its
+    // own. What the reader shows is the text the rules read, and they read
+    // the same words in it as before: both characters are symbols.
+    void sanitizerShowsObjectReplacementsAsReplacementCharacters()
+    {
+        const QUrl base("https://blog.example.com/");
+        const QString object(QChar::ObjectReplacementCharacter), replaced(QChar::ReplacementCharacter);
+        // The text the reader shows for `html`, and the width it gives the
+        // character after the first "cry" in it.
+        const auto layOut = [](const QString &html) {
+            QTextDocument document;
+            document.setHtml(html);
+            document.setTextWidth(10000);
+            document.documentLayout()->documentSize();
+            const QString shown = document.toPlainText();
+            const int at = int(shown.indexOf("cry")) + 3;
+            const QTextBlock block = document.findBlock(at);
+            const int inBlock = at - block.position();
+            const QTextLine line = block.layout()->lineForTextPosition(inBlock);
+            return std::pair{shown, line.cursorToX(inBlock + 1) - line.cursorToX(inBlock)};
+        };
+        Sanitizer::Options index;
+        index.imageLabels = false;
+        for (const QString &html : {QString("<p>cry&#xFFFC;pto</p>"), "<p>cry" + object + "pto</p>",
+                                    "<pre>cry" + object + "pto</pre>", "<p><b>cry</b>" + object + "<i>pto</i></p>"}) {
+            const QString sanitized = Sanitizer::toRichText(html, base);
+            QVERIFY2(!sanitized.contains(object), qPrintable(sanitized));
+            const auto [shown, width] = layOut(sanitized);
+            QCOMPARE(shown, "cry" + replaced + "pto");
+            QVERIFY2(width > 0, qPrintable(html));
+            QCOMPARE(FeedParser::plainText(Sanitizer::toRichText(html, base, index), FeedParser::InlineTags::Join),
+                     shown);
+        }
+        const QString described = Sanitizer::toRichText("<img src=\"/i.png\" alt=\"cry" + object + "pto\">", base);
+        QCOMPARE(described, "<a href=\"https://blog.example.com/i.png\">[image: cry" + replaced + "pto]</a>");
+        QVERIFY(layOut(described).second > 0);
+        const QString summary = Sanitizer::plainToRichText("cry" + object + "pto");
+        QCOMPARE(summary, "<p>cry" + replaced + "pto</p>");
+        QVERIFY(layOut(summary).second > 0);
+        // A title is plain text, where Qt draws U+FFFC as a box already.
+        QQmlEngine engine;
+        QQmlComponent component(&engine);
+        component.setData("import QtQuick\n"
+                          "Item { property alias split: split; property alias whole: whole\n"
+                          " Text { id: split; textFormat: Text.PlainText }\n"
+                          " Text { id: whole; textFormat: Text.PlainText; text: \"crypto\" } }\n",
+                          QUrl("qrc:/titles.qml"));
+        std::unique_ptr<QObject> titles(component.create());
+        QVERIFY2(titles, qPrintable(component.errorString()));
+        QObject *split = titles->property("split").value<QObject *>();
+        QObject *whole = titles->property("whole").value<QObject *>();
+        QVERIFY(split && whole);
+        split->setProperty("text", "cry" + object + "pto");
+        QVERIFY2(split->property("implicitWidth").toReal() > whole->property("implicitWidth").toReal(),
+                 qPrintable(split->property("implicitWidth").toString()));
+        // Qt's own HTML of Markdown would drop the whole run around it.
+        const QString article = "**all** about cry" + object + "pto *today*";
+        const QString markdown = Markdown::toRichText(article);
+        QVERIFY2(!markdown.contains(object), qPrintable(markdown));
+        const auto [shownMarkdown, markdownWidth] = layOut(markdown);
+        QCOMPARE(shownMarkdown, "all about cry" + replaced + "pto today");
+        QVERIFY(markdownWidth > 0);
+        QCOMPARE(Markdown::plainText(article), shownMarkdown);
+        QCOMPARE(Markdown::plainText("**all** about cry&#xFFFC;pto *today*"), shownMarkdown);
+        // A local image is still the object it was.
+        const QHash<QString, Sanitizer::LocalImage> local{
+            {"https://t.example/a.png", {QUrl::fromLocalFile("/cache/images/a.jpg"), 64}}};
+        Sanitizer::Options images;
+        images.images.local = &local;
+        QTextDocument document;
+        document.setHtml(Sanitizer::toRichText("<p>a<img src=https://t.example/a.png>b</p>", base, images));
+        QCOMPARE(document.toPlainText(), "a" + object + "b");
+
+        using KeywordFilter::Target;
+        using KeywordFilter::Type;
+        const QStringList patterns{"crypto", "cry", "pto", "cry pto", "y" + object + "p", "y" + replaced + "p"};
+        for (const QString &pattern : patterns)
+            for (const Type type : {Type::Contains, Type::Word}) {
+                const KeywordFilter::Rules rules({filterRule(pattern, Target::Any, type)});
+                const bool before = rules.evaluate({}, "all about cry" + object + "pto", {}).hidden;
+                const bool after = rules.evaluate({}, "all about cry" + replaced + "pto", {}).hidden;
+                QVERIFY2(before == after || pattern.contains(object) || pattern.contains(replaced),
+                         qPrintable(pattern));
+                const bool half = pattern == "cry" || pattern == "pto";
+                QVERIFY2(after == (half || (type == Type::Contains && pattern == "y" + replaced + "p")),
+                         qPrintable(pattern));
+            }
+    }
+
+    // Wherever U+FFFC is written, raw or by reference, in text, emphasis, a
+    // link, an image's description, a code span or a table, the reader is
+    // given what it would be for U+FFFD written there instead.
+    void objectReplacementsReadAsReplacementCharacters()
+    {
+        const QUrl base("https://blog.example.com/");
+        const QString npub = Nip19::npub("3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d");
+        // Each %1 is written as U+FFFC, then as U+FFFD, the same way.
+        const QList<std::pair<QString, QString>> ways{
+            {QString(QChar::ObjectReplacementCharacter), QString(QChar::ReplacementCharacter)},
+            {"&#xFFFC;", "&#xFFFD;"},
+            {"&#65532;", "&#65533;"},
+        };
+        const QStringList html{
+            "<p>cry%1pto</p>",
+            "<p>%1%1 <b>cry%1</b><i>%1pto</i></p>",
+            "<p><a href=\"https://a.example/\">cry%1pto</a> and <a href=\"nostr:" + npub + "\">n%1</a></p>",
+            "<p><img src=\"/i.png\" alt=\"cry%1pto\"></p>",
+            "<pre>cry%1pto</pre><p><code>c%1</code></p>",
+            "<table><tr><td>cry%1</td><td>%1pto</td></tr></table>",
+        };
+        const QStringList markdown{
+            "cry%1pto",
+            "%1%1 **cry%1** *%1pto* ~~%1~~",
+            "[cry%1pto](https://a.example/) and [n%1](nostr:" + npub + ")",
+            "![cry%1pto](https://a.example/i.png)",
+            "| a%1 | b |\n|---|---|\n| cry%1 | %1pto |",
+        };
+        for (const auto &[object, replaced] : ways) {
+            for (const QString &input : html)
+                QCOMPARE(Sanitizer::toRichText(input.arg(object), base),
+                         Sanitizer::toRichText(input.arg(replaced), base));
+            for (const QString &input : markdown) {
+                QCOMPARE(Markdown::toRichText(input.arg(object)), Markdown::toRichText(input.arg(replaced)));
+                QCOMPARE(Markdown::plainText(input.arg(object)), Markdown::plainText(input.arg(replaced)));
+            }
+        }
+        // A code span and a summary hold the character itself, never a
+        // reference.
+        const QString object(QChar::ObjectReplacementCharacter), replaced(QChar::ReplacementCharacter);
+        for (const QString &input : {QString("`cry%1pto` and ``%1``"), QString("    cry%1pto\n")}) {
+            QCOMPARE(Markdown::toRichText(input.arg(object)), Markdown::toRichText(input.arg(replaced)));
+            QCOMPARE(Markdown::plainText(input.arg(object)), Markdown::plainText(input.arg(replaced)));
+        }
+        for (const QString &input : {QString("cry%1pto"), QString("%1\n\ncry%1 %1pto %1")})
+            QCOMPARE(Sanitizer::plainToRichText(input.arg(object)), Sanitizer::plainToRichText(input.arg(replaced)));
+    }
+
+    // A feed that splits a word with U+FFFC, in the text or the title, has
+    // the reader show it split, by U+FFFD in the text and by a box in the
+    // title, and the rules, the search, and saved views read two words: a
+    // rule for "crypto" passes the article by, as does the search for it,
+    // while a rule for a half finds it.
+    void objectReplacementsSplitWordsAsTheReaderShows()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        using KeywordFilter::Target;
+        using KeywordFilter::Type;
+        const QByteArray xml =
+            "<rss><channel>"
+            "<item><guid>title</guid><title>cry&#xFFFC;pto</title><description>x</description></item>"
+            "<item><guid>text</guid><title>Text</title>"
+            "<description>&lt;p&gt;all about cry&amp;#xFFFC;pto today&lt;/p&gt;</description></item>"
+            "<item><guid>whole</guid><title>Whole</title><description>crypto</description></item>"
+            "</channel></rss>";
+        const auto parsed = FeedParser::parse(xml, QUrl("https://a.example.com/feed"));
+        QVERIFY(parsed && parsed->items.size() == 3);
+        QCOMPARE(parsed->items.at(0).title, QString(u"cry\uFFFCpto"));
+        QTextDocument document;
+        document.setHtml(Sanitizer::toRichText(parsed->items.at(1).content, QUrl()));
+        QCOMPARE(document.toPlainText(), QString(u"all about cry\uFFFDpto today"));
+
+        const qint64 feed = store.addFeed("https://a.example.com/feed", "A");
+        QCOMPARE(store.saveItems(feed, parsed->items), 3);
+        const QString flags = "SELECT filter_flags FROM items WHERE guid = '%1'";
+        for (const Type type : {Type::Contains, Type::Word}) {
+            QVERIFY(store.setFilterRules(
+                {filterRule("crypto", Target::Any, type, KeywordFilter::Action::Highlight),
+                 filterRule("pto", Target::Any, Type::Word, KeywordFilter::Action::MarkRead)}));
+            QCOMPARE(rawCount(path, flags.arg("whole")), 2);
+            QCOMPARE(rawCount(path, flags.arg("title")), 4);
+            QCOMPARE(rawCount(path, flags.arg("text")), 4);
+        }
+        QCOMPARE(searchTitles(store, "crypto"), QStringList{"Whole"});
+        QStringList found = searchTitles(store, "cry pto");
+        found.sort();
+        QCOMPARE(found, (QStringList{"Text", QString(u"cry\uFFFCpto")}));
+        ArticleFilter filter;
+        filter.includeWords = {"crypto"};
+        QCOMPARE(titlesOf(store.articles(filter)), QStringList{"Whole"});
+    }
+
     // A slot released on another thread is given back on the Fetcher's.
     void fetcherTakesAReleaseFromAnotherThread()
     {
@@ -21238,6 +21426,9 @@ private slots:
         QTest::newRow("hard breaks") << QString("a\\\n").repeated(n / 3) << false;
         QTest::newRow("emphasis") << QString("*_").repeated(n / 2) << false;
         QTest::newRow("backticks") << QString(n, '`') << false;
+        // Each run of text around an object replacement is rewritten.
+        QTest::newRow("object replacements") << QString(u"*a*\uFFFC").repeated(n / 4) << false;
+        QTest::newRow("object replacement references") << QString("*a*&#xFFFC;").repeated(n / 11) << false;
         // md4c ends a line at a lone carriage return too.
         QTest::newRow("CR bullets") << QString("- a\r").repeated(8000) << true;
         QTest::newRow("CR bullets in full") << QString("- a\r").repeated(32767) << true;

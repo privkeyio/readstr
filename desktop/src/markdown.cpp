@@ -167,6 +167,36 @@ QString toRichText(const QString &markdown, const Sanitizer::Images &images) {
     InertDocument document;
     document.setMarkdown(text, QTextDocument::MarkdownFeatures(QTextDocument::MarkdownDialectGitHub
                                                                | QTextDocument::MarkdownNoHTML));
+    // Qt's HTML drops a whole run of text with U+FFFC in it, written or by
+    // reference, taking it for an object, so the reader and the rules would
+    // miss words the search finds. In a run that is no image it is U+FFFD,
+    // as the sanitizer shows it in any other article. Each run is rewritten
+    // whole, in its own format.
+    struct Rewrite {
+        int position;
+        QString text;
+    };
+    QList<Rewrite> rewrites;
+    for (QTextBlock block = document.begin(); block.isValid(); block = block.next())
+        for (auto fragment = block.begin(); !fragment.atEnd(); ++fragment) {
+            const QTextFragment part = fragment.fragment();
+            QString written = part.text();
+            if (!part.charFormat().isImageFormat() && written.contains(QChar::ObjectReplacementCharacter))
+                rewrites << Rewrite{part.position(),
+                                    written.replace(QChar::ObjectReplacementCharacter, QChar::ReplacementCharacter)};
+        }
+    // In one edit block: 32,768 runs, each edited on its own, took Qt
+    // minutes; together they take milliseconds. With no undo, the text
+    // replaced is not kept.
+    document.setUndoRedoEnabled(false);
+    QTextCursor rewriter(&document);
+    rewriter.beginEditBlock();
+    for (const Rewrite &rewrite : std::as_const(rewrites)) {
+        rewriter.setPosition(rewrite.position);
+        rewriter.setPosition(rewrite.position + int(rewrite.text.size()), QTextCursor::KeepAnchor);
+        rewriter.insertText(rewrite.text);
+    }
+    rewriter.endEditBlock();
     // Links to Nostr entities go to their njump.me page; every other link
     // that is not http(s) the sanitizer drops, keeping its text. The changes
     // are collected first, since setting a format splits the fragments
