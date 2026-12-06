@@ -17973,11 +17973,13 @@ private slots:
         using KeywordFilter::Target;
         using KeywordFilter::Type;
         const QByteArray xml =
-            "<rss><channel>"
-            "<item><guid>title</guid><title>cry&#xFFFC;pto</title><description>x</description></item>"
-            "<item><guid>text</guid><title>Text</title>"
-            "<description>&lt;p&gt;all about cry&amp;#xFFFC;pto today&lt;/p&gt;</description></item>"
-            "<item><guid>whole</guid><title>Whole</title><description>crypto</description></item>"
+            "<rss xmlns:content=\"http://purl.org/rss/1.0/modules/content/\"><channel>"
+            "<item><guid>title</guid><title>cry&#xFFFC;pto</title><description>Summary</description>"
+            "<content:encoded>x</content:encoded></item>"
+            "<item><guid>text</guid><title>Text</title><description>Summary</description>"
+            "<content:encoded>&lt;p&gt;all about cry&amp;#xFFFC;pto today&lt;/p&gt;</content:encoded></item>"
+            "<item><guid>whole</guid><title>Whole</title><description>Summary</description>"
+            "<content:encoded>crypto</content:encoded></item>"
             "</channel></rss>";
         const auto parsed = FeedParser::parse(xml, QUrl("https://a.example.com/feed"));
         QVERIFY(parsed && parsed->items.size() == 3);
