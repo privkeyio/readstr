@@ -399,6 +399,64 @@ bool referencesAreAscii(const QByteArray &data) {
     return false;
 }
 
+// Where the element whose start tag begins at `start` ends, past its end
+// tag, when its local name is guid, id, or link, in any namespace (an
+// <atom:link>'s href, an Atom <id>); otherwise the byte after the '<'. A
+// start tag ends at the first '>' outside a quoted attribute value. The
+// element ends at the first end tag of its name outside a CDATA section,
+// comment, or processing instruction, so a "</guid>" in a CDATA section
+// within it is text. One left open runs to the end of the document, which
+// is copied as written, as a comment left open is.
+qsizetype identityElementEnd(QByteArrayView data, qsizetype start) {
+    const qsizetype size = data.size();
+    const auto isNameEnd = [](char byte) { return byte == '>' || byte == '/' || QChar::isSpace(uchar(byte)); };
+    qsizetype nameEnd = start + 1;
+    while (nameEnd < size && !isNameEnd(data.at(nameEnd)))
+        ++nameEnd;
+    const QByteArrayView name = data.sliced(start + 1, nameEnd - start - 1);
+    const QByteArrayView local = name.sliced(name.indexOf(':') + 1);
+    if (local != "guid" && local != "id" && local != "link")
+        return start + 1;
+    char quote = 0;
+    qsizetype i = nameEnd;
+    for (; i < size; ++i) {
+        const char byte = data.at(i);
+        if (quote)
+            quote = byte == quote ? 0 : quote;
+        else if (byte == '"' || byte == '\'')
+            quote = byte;
+        else if (byte == '>')
+            break;
+    }
+    if (i >= size)
+        return size;
+    if (data.at(i - 1) == '/')
+        return i + 1;
+    for (++i; i < size; ++i) {
+        if (data.at(i) != '<')
+            continue;
+        const QByteArrayView rest = data.sliced(i);
+        for (const auto &[open, close] :
+             {std::pair{"<!--", "-->"}, std::pair{"<![CDATA[", "]]>"}, std::pair{"<?", "?>"}}) {
+            if (rest.startsWith(open)) {
+                const qsizetype end = data.indexOf(close, i + qstrlen(open));
+                if (end < 0)
+                    return size;
+                i = end + qstrlen(close) - 1;
+                break;
+            }
+        }
+        if (data.at(i) != '<' || !rest.startsWith("</") || !rest.sliced(2).startsWith(name))
+            continue;
+        qsizetype end = i + 2 + name.size();
+        while (end < size && QChar::isSpace(uchar(data.at(end))))
+            ++end;
+        if (end < size && data.at(end) == '>')
+            return end + 1;
+    }
+    return size;
+}
+
 // QXmlStreamReader resolves a character reference itself, so the "&#146;" a
 // Windows-authored feed writes in its XML, in a title or in escaped HTML,
 // would reach the text as U+0092, a control character read as a space,
@@ -413,6 +471,11 @@ bool referencesAreAscii(const QByteArray &data) {
 // a document in an encoding in which a reference is a run of ASCII bytes is
 // rewritten (referencesAreAscii()); the Windows tools that write these
 // references write a single-byte encoding or UTF-8.
+//
+// An item's guid, Atom id, and link are its key in the library, and are
+// left as written (identityElementEnd()): rewritten, "a&#146;b" and
+// "a&#8217;b" would read alike and two articles would share one key, and
+// an item keyed so before would be keyed anew and added again.
 QByteArray withWindows1252References(const QByteArray &data) {
     if (!data.contains("&#") || !referencesAreAscii(data))
         return data;
@@ -430,7 +493,7 @@ QByteArray withWindows1252References(const QByteArray &data) {
                 return true;
             };
             if (!skips("<!--", "-->") && !skips("<![CDATA[", "]]>") && !skips("<?", "?>"))
-                ++i;
+                i = identityElementEnd(view, i);
             continue;
         }
         if (data.at(i) != '&' || i + 1 >= size || data.at(i + 1) != '#') {

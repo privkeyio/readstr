@@ -348,10 +348,19 @@ const QList<QStringList> migrations = {
         // characters (refilterEveryItem()), and indexes every article again.
     },
     {
-        // No change to the schema: migrate() makes again the summaries made
-        // from content whose references from &#128; to &#159; now read as
-        // Windows-1252 (redecodeWindows1252Summaries()), works out again the
-        // filter flags of every article, and indexes every article again.
+        // migrate() makes again the summaries made from content whose
+        // references from &#128; to &#159; now read as Windows-1252
+        // (redecodeWindows1252Summaries()), works out again the filter flags
+        // of every article, and indexes every article again. The highest
+        // article id here now is kept, so saveItems() gives a key read now
+        // only to an article an older readstr keyed (windows1252LegacyKeys()),
+        // never to one this readstr added under a key that happens to be
+        // such a guess. A library made at this version keeps 0. The table
+        // is made only if missing and its row replaced, so a library whose
+        // version was set back runs this again without failing.
+        "CREATE TABLE IF NOT EXISTS windows1252_rekey (id INTEGER PRIMARY KEY CHECK (id = 1),"
+        " last_item INTEGER NOT NULL)",
+        "INSERT OR REPLACE INTO windows1252_rekey (id, last_item) SELECT 1, COALESCE(MAX(id), 0) FROM items",
     },
 };
 
@@ -448,46 +457,31 @@ bool holdsWindows1252Character(const QString &text) {
 // The keys a readstr older than migration 19 may have given `item`, as it
 // read references from &#128; to &#159; in the feed's XML as the control
 // characters they name, which also made a reference escaped in the title a
-// space. Nothing tells which characters came from such a reference, so
-// each guess takes every character those references now read as for one.
-// An item keyed by its guid, id, or link (taken as written, with no text
-// cleaned from it) had that key with each of them a control character, or
-// in a link that control character percent-encoded. One keyed by its title
-// and content (FeedParser::fallbackGuid()) had them read so in the title,
-// as spaces, in the content, as the control characters themselves, or in
-// both. An item that also holds one written as itself is missed, and added
-// again beside its old row.
+// space. Only an item keyed by its title and content
+// (FeedParser::fallbackGuid()) has one: a guid, id, or link is still read
+// as an older readstr read it (withWindows1252References() leaves those
+// elements as written). Nothing tells which characters came from such a
+// reference, so each guess takes every character those references now read
+// as for one, and the older readstr read them in the title, as spaces, in
+// the content, as the control characters themselves, or in both. An item
+// that also holds one written as itself is missed, and added again beside
+// its old row.
 QStringList windows1252LegacyKeys(const ParsedItem &item) {
-    QString olderGuid = item.guid;
-    for (QChar &character : olderGuid)
-        if (const char16_t code = windows1252Control(character))
-            character = QChar(code);
-    if (olderGuid.contains('%')) {
-        static const QList<std::pair<QByteArray, QByteArray>> encoded = [] {
-            QList<std::pair<QByteArray, QByteArray>> encoded;
-            for (char32_t code = 0x80; code < 0xA0; ++code)
-                if (const char32_t read = FeedParser::windows1252Reference(code); read != code)
-                    encoded.append({QUrl::toPercentEncoding(QString(QChar(char16_t(read)))),
-                                    QUrl::toPercentEncoding(QString(QChar(char16_t(code))))});
-            return encoded;
-        }();
-        for (const auto &[read, control] : encoded)
-            olderGuid.replace(QLatin1StringView(read), QLatin1StringView(control));
-    }
-    // The guid was trimmed as it was read, and U+0085, which &#133; read
-    // as, is a space to trim, so a key that began or ended with one lost it.
-    if (olderGuid != item.guid) {
-        const QString trimmed = olderGuid.trimmed();
-        return trimmed == olderGuid ? QStringList{olderGuid} : QStringList{olderGuid, trimmed};
-    }
     // A key made of the title and content is a SHA-256 in hex, and an item
     // holding none of the characters has no older one, which spares hashing
     // the text of every new item keyed by its guid.
     if (item.guid.size() != 64
-        || (!holdsWindows1252Character(item.title) && !holdsWindows1252Character(item.content))
-        || item.guid != FeedParser::fallbackGuid(item.title, item.content))
+        || (!holdsWindows1252Character(item.title) && !holdsWindows1252Character(item.content)))
         return {};
-    QString olderTitle = item.title, olderContent = item.content;
+    // An item with no title was keyed with none (finishItem()) before it
+    // was shown as "Untitled".
+    QString title = item.title;
+    if (item.guid != FeedParser::fallbackGuid(title, item.content)) {
+        if (title != QLatin1String("Untitled") || item.guid != FeedParser::fallbackGuid(QString(), item.content))
+            return {};
+        title.clear();
+    }
+    QString olderTitle = title, olderContent = item.content;
     for (QChar &character : olderTitle)
         if (windows1252Control(character))
             character = QLatin1Char(' ');
@@ -497,8 +491,8 @@ QStringList windows1252LegacyKeys(const ParsedItem &item) {
     olderTitle = FeedParser::cleanText(olderTitle);
     QStringList keys;
     for (const auto &[older, olderText] : {std::pair{olderTitle, item.content}, std::pair{olderTitle, olderContent},
-                                           std::pair{item.title, olderContent}}) {
-        if (older == item.title && olderText == item.content)
+                                           std::pair{title, olderContent}}) {
+        if (older == title && olderText == item.content)
             continue;
         const QString key = FeedParser::fallbackGuid(older, olderText);
         if (!keys.contains(key))
@@ -1345,7 +1339,7 @@ bool Store::redecodeWindows1252Summaries() {
     StoreQuery read(m_db);
     read.setForwardOnly(true);
     if (!read.exec(QStringLiteral("SELECT i.id, i.summary, i.content FROM items i JOIN feeds f ON f.id = i.feed_id"
-                                  " WHERE f.url NOT GLOB 'npub1*' AND i.summary <> '' AND instr(i.content, '&#')")))
+                                  " WHERE f.url NOT GLOB 'npub1*' AND instr(i.content, '&#')")))
         return fail(read.lastError().text());
     QList<std::pair<qint64, QString>> changes;
     while (read.next()) {
@@ -2111,9 +2105,19 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
         rollback();
         return -1;
     }
-    StoreQuery exists(m_db), upsert(m_db), version(m_db), replace(m_db), index(m_db), synced(m_db), rekey(m_db);
+    StoreQuery exists(m_db), upsert(m_db), version(m_db), replace(m_db), index(m_db), synced(m_db), rekey(m_db),
+        rekeyedRead(m_db), legacy(m_db);
     synced.prepare(QStringLiteral("SELECT 1 FROM sync_read WHERE guid = ?"));
     rekey.prepare(QStringLiteral("UPDATE items SET guid = ? WHERE feed_id = ? AND guid = ?"));
+    // Read on another device under the key a row is given, as the insert
+    // below would have marked it had the article come under that key. Only
+    // from unread to read, with no read time of this machine's and no
+    // mark-read rule, as decodeStoredLatin1Entities() does for a row it
+    // gives a new key.
+    rekeyedRead.prepare(QStringLiteral("UPDATE items SET is_read = 1 WHERE feed_id = ? AND guid = ? AND is_read = 0"
+                                       " AND EXISTS (SELECT 1 FROM sync_read WHERE guid = ?)"));
+    legacy.prepare(QStringLiteral("SELECT 1 FROM items WHERE feed_id = ? AND guid = ?"
+                                  " AND id <= (SELECT last_item FROM windows1252_rekey)"));
     exists.prepare(QStringLiteral("SELECT id, title, author, summary, content, address, url, filter_flags FROM items"
                                   " WHERE feed_id = ? AND guid = ?"));
     upsert.prepare(QStringLiteral(
@@ -2207,8 +2211,9 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
         if (!exists.exec())
             return failed(exists);
         bool isNew = !exists.next();
-        // Gives the row under the first of `oldKeys` the item's key, and reads
-        // that row in its place when one was found.
+        // Gives the row under the first of `oldKeys` the item's key, marks it
+        // read if the last synced reads list has that key (rekeyedRead), and
+        // reads that row in its place when one was found.
         const auto rekeyFrom = [&](const QStringList &oldKeys) {
             exists.finish();
             bool found = false;
@@ -2225,6 +2230,13 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
                     break;
             }
             if (found) {
+                rekeyedRead.addBindValue(feedId);
+                rekeyedRead.addBindValue(item.guid);
+                rekeyedRead.addBindValue(item.guid);
+                if (!rekeyedRead.exec()) {
+                    failed(rekeyedRead);
+                    return false;
+                }
                 exists.addBindValue(feedId);
                 exists.addBindValue(item.guid);
                 if (!exists.exec()) {
@@ -2254,7 +2266,10 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
         // update below writes the text read now to it rather than the
         // article being added again. A key another item of this fetch has is
         // that item's own row, which still lists it ("It s fine" beside
-        // "It’s fine"), so it is not taken.
+        // "It’s fine"), so it is not taken. Nor is a row added since the
+        // migration, whose key no older readstr made. When more than one
+        // row has one of the keys, nothing tells which is this article's,
+        // so none is taken and the article is added beside them.
         if (isNew) {
             QStringList older = windows1252LegacyKeys(item);
             if (!older.isEmpty()) {
@@ -2263,7 +2278,17 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
                         fetchedGuids.insert(fetched.guid);
                 older.removeIf([&fetchedGuids](const QString &key) { return fetchedGuids.contains(key); });
             }
-            if (!older.isEmpty() && !rekeyFrom(older))
+            QStringList stored;
+            for (const QString &key : std::as_const(older)) {
+                legacy.addBindValue(feedId);
+                legacy.addBindValue(key);
+                if (!legacy.exec())
+                    return failed(legacy);
+                if (legacy.next())
+                    stored << key;
+                legacy.finish();
+            }
+            if (stored.size() == 1 && !rekeyFrom(stored))
                 return -1;
         }
         qint64 rowId = 0;
@@ -2349,6 +2374,8 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
     index.finish();
     synced.finish();
     rekey.finish();
+    rekeyedRead.finish();
+    legacy.finish();
     if (!commit())
         return -1;
     if (markedRead)
