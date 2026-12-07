@@ -347,6 +347,12 @@ const QList<QStringList> migrations = {
         // (KeywordFilter::matchingForm()) as well as without its invisible
         // characters (refilterEveryItem()), and indexes every article again.
     },
+    {
+        // No change to the schema: migrate() makes again the summaries made
+        // from content whose references from &#128; to &#159; now read as
+        // Windows-1252 (redecodeWindows1252Summaries()), works out again the
+        // filter flags of every article, and indexes every article again.
+    },
 };
 
 // Whether any feed or category is marked as changed here and not published
@@ -397,13 +403,108 @@ constexpr int filterInvisibleVersion = 17;
 // read in NFKC now, looks for "profit" and "crypto".
 constexpr int filterNormalizedVersion = 18;
 
+// The migration after which migrate() makes again each summary an older
+// readstr made from an article's content while it read the references from
+// &#128; to &#159; as control characters, and so as spaces ("don t" for
+// "don&#146;t"), where they now read as Windows-1252 ("don’t")
+// (Store::redecodeWindows1252Summaries()). It also works out again the
+// filter flags of every article, and indexes every article again, as the
+// rules and the index read its content as the reader now shows it.
+constexpr int windows1252ReferenceVersion = 19;
+
 // Whether migrate() indexes every article after the migration to `version`.
 // The index is filled with INSERT OR REPLACE, so filling it again over what
 // it holds leaves one row per article.
 bool reindexesSearch(int version) {
     return version == searchIndexVersion || version == searchSoftHyphenReindexVersion
            || version == latin1EntityRedecodeVersion || version == filterInvisibleVersion
-           || version == filterNormalizedVersion;
+           || version == filterNormalizedVersion || version == windows1252ReferenceVersion;
+}
+
+// Whether migrate() works out again the filter flags of every article after
+// the migration to `version` (Store::refilterEveryItem()).
+bool refiltersEveryItem(int version) {
+    return version == filterNormalizedVersion || version == windows1252ReferenceVersion;
+}
+
+// The control character from &#128; to &#159; whose reference HTML reads as
+// `character`, or 0 when none reads as it.
+char16_t windows1252Control(QChar character) {
+    static const QHash<char16_t, char16_t> controls = [] {
+        QHash<char16_t, char16_t> controls;
+        for (char32_t code = 0x80; code < 0xA0; ++code)
+            if (const char32_t read = FeedParser::windows1252Reference(code); read != code)
+                controls.insert(char16_t(read), char16_t(code));
+        return controls;
+    }();
+    // The lowest of the characters the references read as is U+0152.
+    return character.unicode() < 0x152 ? 0 : controls.value(character.unicode());
+}
+
+bool holdsWindows1252Character(const QString &text) {
+    return std::any_of(text.cbegin(), text.cend(), [](QChar character) { return windows1252Control(character); });
+}
+
+// The keys a readstr older than migration 19 may have given `item`, as it
+// read references from &#128; to &#159; in the feed's XML as the control
+// characters they name, which also made a reference escaped in the title a
+// space. Nothing tells which characters came from such a reference, so
+// each guess takes every character those references now read as for one.
+// An item keyed by its guid, id, or link (taken as written, with no text
+// cleaned from it) had that key with each of them a control character, or
+// in a link that control character percent-encoded. One keyed by its title
+// and content (FeedParser::fallbackGuid()) had them read so in the title,
+// as spaces, in the content, as the control characters themselves, or in
+// both. An item that also holds one written as itself is missed, and added
+// again beside its old row.
+QStringList windows1252LegacyKeys(const ParsedItem &item) {
+    QString olderGuid = item.guid;
+    for (QChar &character : olderGuid)
+        if (const char16_t code = windows1252Control(character))
+            character = QChar(code);
+    if (olderGuid.contains('%')) {
+        static const QList<std::pair<QByteArray, QByteArray>> encoded = [] {
+            QList<std::pair<QByteArray, QByteArray>> encoded;
+            for (char32_t code = 0x80; code < 0xA0; ++code)
+                if (const char32_t read = FeedParser::windows1252Reference(code); read != code)
+                    encoded.append({QUrl::toPercentEncoding(QString(QChar(char16_t(read)))),
+                                    QUrl::toPercentEncoding(QString(QChar(char16_t(code))))});
+            return encoded;
+        }();
+        for (const auto &[read, control] : encoded)
+            olderGuid.replace(QLatin1StringView(read), QLatin1StringView(control));
+    }
+    // The guid was trimmed as it was read, and U+0085, which &#133; read
+    // as, is a space to trim, so a key that began or ended with one lost it.
+    if (olderGuid != item.guid) {
+        const QString trimmed = olderGuid.trimmed();
+        return trimmed == olderGuid ? QStringList{olderGuid} : QStringList{olderGuid, trimmed};
+    }
+    // A key made of the title and content is a SHA-256 in hex, and an item
+    // holding none of the characters has no older one, which spares hashing
+    // the text of every new item keyed by its guid.
+    if (item.guid.size() != 64
+        || (!holdsWindows1252Character(item.title) && !holdsWindows1252Character(item.content))
+        || item.guid != FeedParser::fallbackGuid(item.title, item.content))
+        return {};
+    QString olderTitle = item.title, olderContent = item.content;
+    for (QChar &character : olderTitle)
+        if (windows1252Control(character))
+            character = QLatin1Char(' ');
+    for (QChar &character : olderContent)
+        if (const char16_t code = windows1252Control(character))
+            character = QChar(code);
+    olderTitle = FeedParser::cleanText(olderTitle);
+    QStringList keys;
+    for (const auto &[older, olderText] : {std::pair{olderTitle, item.content}, std::pair{olderTitle, olderContent},
+                                           std::pair{item.title, olderContent}}) {
+        if (older == item.title && olderText == item.content)
+            continue;
+        const QString key = FeedParser::fallbackGuid(older, olderText);
+        if (!keys.contains(key))
+            keys << key;
+    }
+    return keys;
 }
 
 // The search, saved views' words, and the filter rules all read text in the
@@ -930,6 +1031,9 @@ bool Store::migrate() {
     // search is indexed once. It is done once every migration has run, so
     // it indexes the text as the last of them left it.
     int indexed = 0;
+    // Likewise the filter flags are worked out once, after every migration
+    // has changed the text they read, with this readstr's rules.
+    int refiltered = 0;
     for (int version = current; version < migrations.size(); ++version) {
         for (const QString &statement : migrations.at(version)) {
             if (!query.exec(statement)) {
@@ -939,6 +1043,11 @@ bool Store::migrate() {
             }
         }
         if (version + 1 == latin1EntityRedecodeVersion && !decodeStoredLatin1Entities()) {
+            const QString message = m_error;
+            rollback();
+            return fail(QStringLiteral("migration %1 failed: %2").arg(version + 1).arg(message));
+        }
+        if (version + 1 == windows1252ReferenceVersion && !redecodeWindows1252Summaries()) {
             const QString message = m_error;
             rollback();
             return fail(QStringLiteral("migration %1 failed: %2").arg(version + 1).arg(message));
@@ -954,13 +1063,15 @@ bool Store::migrate() {
         static_assert(filterSoftHyphenVersion < filterNormalizedVersion
                           && filterInvisibleVersion < filterNormalizedVersion,
                       "migration 18 refilters what migrations 16 and 17 did");
-        if (version + 1 == filterNormalizedVersion && !refilterEveryItem()) {
-            const QString message = m_error;
-            rollback();
-            return fail(QStringLiteral("migration %1 failed: %2").arg(version + 1).arg(message));
-        }
+        if (!refiltered && refiltersEveryItem(version + 1))
+            refiltered = version + 1;
         if (!indexed && reindexesSearch(version + 1))
             indexed = version + 1;
+    }
+    if (refiltered && !refilterEveryItem()) {
+        const QString message = m_error;
+        rollback();
+        return fail(QStringLiteral("migration %1 failed: %2").arg(refiltered).arg(message));
     }
     if (indexed && !backfillSearchIndex()) {
         const QString message = m_error;
@@ -1205,6 +1316,60 @@ bool Store::decodeStoredLatin1Entities() {
     // of the articles whose text changed, worked out above, are the only
     // ones the decoding moves; a pass still owed for rules saved earlier
     // runs when it would have.
+    return true;
+}
+
+bool Store::redecodeWindows1252Summaries() {
+    // A readstr older than migration 19 read "&#146;" as U+0092, a control
+    // character, and so as a space, where it now reads as Windows-1252 does,
+    // "’". What it stored from that reading is mostly lost: a title, an
+    // author, or a feed's own title or description holds the space it made,
+    // with nothing left to tell it from a space the feed wrote, and keeps it
+    // until the feed's next fetch writes the text read now to an article it
+    // still lists. An article's content is stored as the feed wrote it, so
+    // the reader, the rules, and the index read it anew; the summary made
+    // from it is made again here. A summary is taken for one made from the
+    // content when it is what the older readstr would have made from it,
+    // which reads each of those references as its control character; one
+    // made from another field (an RSS description beside the content, or an
+    // Atom summary) is then not, and stays as stored. A literal U+0092 in
+    // the content, which an older readstr also stored for "&#146;" in a
+    // feed's XML, stays: the stored text cannot tell the two apart, and
+    // HTML shows a literal one as the control character it is.
+    //
+    // Nostr articles are left out, as in decodeStoredLatin1Entities(): their
+    // summaries are their own, or made by Qt's Markdown reader, which read
+    // these references as Windows-1252 already. The filter flags and the
+    // index are worked out again after this, for every article, by
+    // migrate().
+    StoreQuery read(m_db);
+    read.setForwardOnly(true);
+    if (!read.exec(QStringLiteral("SELECT i.id, i.summary, i.content FROM items i JOIN feeds f ON f.id = i.feed_id"
+                                  " WHERE f.url NOT GLOB 'npub1*' AND i.summary <> '' AND instr(i.content, '&#')")))
+        return fail(read.lastError().text());
+    QList<std::pair<qint64, QString>> changes;
+    while (read.next()) {
+        const QString summary = read.value(1).toString();
+        const QString content = read.value(2).toString();
+        const QString older = FeedParser::decodeC1References(content);
+        if (older == content || summary != FeedParser::summarize(FeedParser::plainText(older)))
+            continue;
+        const QString made = FeedParser::summarize(FeedParser::plainText(content));
+        if (made != summary)
+            changes.append({read.value(0).toLongLong(), made});
+    }
+    if (read.lastError().isValid())
+        return fail(read.lastError().text());
+    read.finish();
+    StoreQuery update(m_db);
+    if (!update.prepare(QStringLiteral("UPDATE items SET summary = ? WHERE id = ?")))
+        return fail(update.lastError().text());
+    for (const auto &[id, summary] : std::as_const(changes)) {
+        update.addBindValue(summary);
+        update.addBindValue(id);
+        if (!update.exec())
+            return fail(update.lastError().text());
+    }
     return true;
 }
 
@@ -1993,6 +2158,9 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
         return rules->evaluateLazily(
             item.title, [&] { return filterBody(item.summary, item.content, address, item.url); }, item.author);
     };
+    // The guids of this fetch's items, collected when an item first has an
+    // older key to look for.
+    QSet<QString> fetchedGuids;
     for (ParsedItem item : items) {
         // As SQLite keeps it, so the rules read the text the library has,
         // here and in every later pass over it.
@@ -2039,6 +2207,34 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
         if (!exists.exec())
             return failed(exists);
         bool isNew = !exists.next();
+        // Gives the row under the first of `oldKeys` the item's key, and reads
+        // that row in its place when one was found.
+        const auto rekeyFrom = [&](const QStringList &oldKeys) {
+            exists.finish();
+            bool found = false;
+            for (const QString &oldKey : oldKeys) {
+                rekey.addBindValue(item.guid);
+                rekey.addBindValue(feedId);
+                rekey.addBindValue(oldKey);
+                if (!rekey.exec()) {
+                    failed(rekey);
+                    return false;
+                }
+                found = rekey.numRowsAffected() > 0;
+                if (found)
+                    break;
+            }
+            if (found) {
+                exists.addBindValue(feedId);
+                exists.addBindValue(item.guid);
+                if (!exists.exec()) {
+                    failed(exists);
+                    return false;
+                }
+                isNew = !exists.next();
+            }
+            return true;
+        };
         // Migration 15 keyed an item with no guid, id, or link by its title
         // with the newly known entity names decoded, but a feed that meant
         // such a name literally ("&amp;eacute;", or a plain-text title) keeps
@@ -2048,21 +2244,27 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
         if (isNew && item.title.contains('&') && item.guid == FeedParser::fallbackGuid(item.title, item.content)) {
             const QString decoded =
                 FeedParser::fallbackGuid(FeedParser::decodeAddedLatin1Entities(item.title), item.content);
-            if (decoded != item.guid) {
-                exists.finish();
-                rekey.addBindValue(item.guid);
-                rekey.addBindValue(feedId);
-                rekey.addBindValue(decoded);
-                if (!rekey.exec())
-                    return failed(rekey);
-                if (rekey.numRowsAffected() > 0) {
-                    exists.addBindValue(feedId);
-                    exists.addBindValue(item.guid);
-                    if (!exists.exec())
-                        return failed(exists);
-                    isNew = !exists.next();
-                }
+            if (decoded != item.guid && !rekeyFrom({decoded}))
+                return -1;
+        }
+        // An item that a readstr older than migration 19 read with a control
+        // character for each reference from &#128; to &#159; in the feed's
+        // XML has its row under the key it made of that reading. Its row is
+        // found by that key and given the one the item has now, so the
+        // update below writes the text read now to it rather than the
+        // article being added again. A key another item of this fetch has is
+        // that item's own row, which still lists it ("It s fine" beside
+        // "It’s fine"), so it is not taken.
+        if (isNew) {
+            QStringList older = windows1252LegacyKeys(item);
+            if (!older.isEmpty()) {
+                if (fetchedGuids.isEmpty())
+                    for (const ParsedItem &fetched : items)
+                        fetchedGuids.insert(fetched.guid);
+                older.removeIf([&fetchedGuids](const QString &key) { return fetchedGuids.contains(key); });
             }
+            if (!older.isEmpty() && !rekeyFrom(older))
+                return -1;
         }
         qint64 rowId = 0;
         // A refresh sends most items again as they were; only new or changed

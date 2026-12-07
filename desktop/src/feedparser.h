@@ -63,13 +63,24 @@ enum class InlineTags { Separate, Join };
 QString plainText(const QString &html, InlineTags inlineTags = InlineTags::Separate);
 // Decodes character references (&amp;, &#38;, &#x26;), HTML 4's Latin-1 named
 // entities (&eacute;, &Uuml;), and a few common others (&mdash;, &hellip;);
-// anything else is left as written.
+// anything else is left as written. A numeric reference from &#128; to &#159;
+// reads as HTML reads it (windows1252Reference()).
 QString decodeEntities(const QString &text);
 // Decodes only the named entities decodeEntities() learned along with the
 // rest of HTML 4's Latin-1 names (&eacute;, &Uuml;, &shy;, and the like),
 // leaving every other reference as written. Text stored before then holds
 // these as the feed wrote them, and Store::migrate() decodes them there.
 QString decodeAddedLatin1Entities(const QString &text);
+// Decodes only the numeric references from &#128; to &#159; (&#x80; to
+// &#x9F;), each to the C1 control character it names, as decodeEntities() did
+// before it read them as Windows-1252, leaving every other reference as
+// written. Store::migrate() reads with it the text a readstr made then.
+QString decodeC1References(const QString &text);
+// The character HTML reads a numeric character reference to `code` as. One
+// from 0x80 to 0x9F is the Windows-1252 character with that byte ("&#146;"
+// is ’), save the five bytes Windows-1252 leaves undefined, which stay the
+// C1 control characters they name; any other code is itself.
+char32_t windows1252Reference(char32_t code);
 // The key of an item with no guid, id, or link: a SHA-256 of its title and
 // content, so the same item read again finds its row.
 QString fallbackGuid(const QString &title, const QString &content);
