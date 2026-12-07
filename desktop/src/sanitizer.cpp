@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <utility>
 
 #include "feedparser.h"
 #include "keywordfilter.h"
@@ -70,6 +71,12 @@ constexpr int maxClusterRunLength = 2 * maxRunLength;
 
 bool isSpace(QChar character) {
     return character == ' ' || character == '\t' || character == '\n' || character == '\r' || character == '\f';
+}
+
+// Spaces, and format characters the filter rules ignore as invisible, are no
+// part of a word they read.
+bool isWordless(uint point) {
+    return QChar::isSpace(point) || (KeywordFilter::isInvisible(point) && QChar::category(point) == QChar::Other_Format);
 }
 
 // A break opportunity for Qt's line layout; a no-break space is none.
@@ -327,6 +334,14 @@ public:
         // differently than it is. The direction marks stay: right-to-left
         // articles need them to place punctuation and numbers.
         decoded.removeIf(isDirectionOverride);
+        const QList<uint> points = QStringView(decoded).toUcs4();
+        const auto word = std::find_if_not(points.cbegin(), points.cend(), isWordless);
+        // Invisible format characters alone leave the gap to what follows
+        // them, so it does not end a link: `<a>cry<img alt=z>&#x200B;</a>pto`.
+        // A space of the author's before the first word stands in for it.
+        const bool spaced = std::any_of(points.cbegin(), word, [](uint point) { return QChar::isSpace(point); });
+        if ((spaced || word != points.cend()) && takeImageGap() && !spaced)
+            decoded.prepend(QLatin1Char(' '));
         for (const QChar character : decoded)
             if (!isSpace(character)) {
                 partFromQtBlock();
@@ -340,14 +355,7 @@ public:
         // loose. Any other character, a format character the rules read
         // (U+0600, U+FFFB) or a mark they ignore (U+034F), gets one.
         const bool loose = m_out.size() == m_looseAt;
-        bool shown = false;
-        if (loose) {
-            const QList<uint> points = QStringView(decoded).toUcs4();
-            shown = std::any_of(points.cbegin(), points.cend(), [](uint point) {
-                return !QChar::isSpace(point)
-                       && !(KeywordFilter::isInvisible(point) && QChar::category(point) == QChar::Other_Format);
-            });
-        }
+        const bool shown = loose && word != points.cend();
         if (shown)
             keepLooseText();
         // The reader wraps a pre's text, blanks and all, and Qt's line
@@ -486,6 +494,7 @@ public:
 
 private:
     void boundary() {
+        m_imageGap = false;
         m_boundary = true;
         m_qtText = m_qtLine = false;
         m_run = 0;
@@ -508,6 +517,16 @@ private:
             return;
         m_out += QLatin1String("<br>");
         boundary();
+    }
+
+    // Whether a shown image that parts the words beside it in what the
+    // filter rules read is still to be followed by a space, which is then
+    // written before what follows it in its block, unless that begins with a
+    // space of its own. As it only ever goes before what follows, no link,
+    // block, or line ends in it, which would add an underline or a line's
+    // height, and no line of a pre starts with it.
+    bool takeImageGap() {
+        return std::exchange(m_imageGap, false);
     }
 
     // Qt drops the text right after a table's or a row's start tag, up to
@@ -981,6 +1000,7 @@ private:
         }
         const Sanitizer::LocalImage *local =
             m_images.local && m_images.local->contains(key) ? &*m_images.local->constFind(key) : nullptr;
+        const QString alt = shortDescription(tag.alt);
         // QUrl takes file://host/path for a local file too, though it is
         // another machine's.
         if (local && local->file.isLocalFile() && local->file.host().isEmpty()) {
@@ -1001,10 +1021,20 @@ private:
             } else {
                 m_boundary = false;
                 m_qtText = m_qtLine = true;
+                // The filter rules and the search read a described image as
+                // its description between spaces (see labelledLink()), and a
+                // Markdown article's read its label, described or not, so
+                // the words beside it are two. Shown at its own width, an
+                // image a pixel wide parted nothing a reader sees:
+                // `cry<img alt=z>pto` read "cry z pto" and showed "crypto".
+                // A space before what follows it in the block parts them in
+                // the reader too (see takeImageGap()). An HTML image with no
+                // description parts nothing in what they read, so it gets
+                // none.
+                m_imageGap = m_imageGap || m_qtStyles || !alt.isEmpty();
             }
             return;
         }
-        const QString alt = shortDescription(tag.alt);
         QString label;
         if (!m_imageLabels)
             label = alt;
@@ -1045,12 +1075,13 @@ private:
         // it.
         const QString padding = m_imageLabels ? QString() : QStringLiteral(" ");
         partFromQtBlock();
+        const QString gap = takeImageGap() ? QStringLiteral(" ") : QString();
         // Inside a link the label is part of that link already.
         if (shownOpen(QStringLiteral("a"))) {
             keepLooseText();
-            m_out += padding + label.toHtmlEscaped() + padding;
+            m_out += gap + padding + label.toHtmlEscaped() + padding;
         } else
-            m_out += padding + QLatin1String("<a href=\"") + url.toHtmlEscaped() + QLatin1String("\">")
+            m_out += gap + padding + QLatin1String("<a href=\"") + url.toHtmlEscaped() + QLatin1String("\">")
                      + label.toHtmlEscaped() + QLatin1String("</a>") + padding;
         m_boundary = false;
         m_qtText = m_qtLine = true;
@@ -1112,6 +1143,8 @@ private:
     // The end of the output when it last ended in a table's or a row's
     // start tag and blanks, whose text Qt drops (see keepLooseText()).
     qsizetype m_looseAt = -1;
+    // See takeImageGap().
+    bool m_imageGap = false;
 };
 
 // Reads the tag starting at html[i] == '<' (a start or end tag whose name
