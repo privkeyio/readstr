@@ -18008,6 +18008,185 @@ private slots:
         QCOMPARE(titlesOf(store.articles(filter)), QStringList{"Whole"});
     }
 
+    // The rules, the search, and saved views read a described image as its
+    // description between spaces, so the words beside it are two. Shown at
+    // its own width, an image of a pixel parted nothing a reader sees:
+    // `cry<img alt=z>pto` showed "crypto". A shown image with a description
+    // is followed by a space in the reader, whatever its size, in a link or
+    // in code, when what follows it in its block has none; one with none,
+    // which parts nothing in what they read, is shown as it was, and a large
+    // one still at its own width. No space ends a link or a block, or starts
+    // a line of code.
+    void sanitizerPartsWordsAroundShownImagesAsTheRulesRead()
+    {
+        QTemporaryDir dir;
+        const QString dot = dir.path() + "/dot.png", clear = dir.path() + "/clear.png",
+                      photo = dir.path() + "/photo.png";
+        for (const auto &[path, width, height, color] :
+             {std::tuple{dot, 1, 1, QColor(Qt::black)}, std::tuple{clear, 1, 1, QColor(Qt::transparent)},
+              std::tuple{photo, 400, 300, QColor(Qt::darkCyan)}}) {
+            QImage image(width, height, QImage::Format_ARGB32);
+            image.fill(color);
+            QVERIFY(image.save(path, "PNG"));
+        }
+        const QHash<QString, Sanitizer::LocalImage> local{
+            {"https://t.example/dot.png", {QUrl::fromLocalFile(dot), 1}},
+            {"https://t.example/clear.png", {QUrl::fromLocalFile(clear), 1}},
+            {"https://t.example/photo.png", {QUrl::fromLocalFile(photo), 400}},
+        };
+        const QUrl base("https://blog.example.com/");
+        Sanitizer::Options shown;
+        shown.images.local = &local;
+        Sanitizer::Options index;
+        index.imageLabels = false;
+        const QStringList html{
+            "<p>cry<img src=https://t.example/dot.png alt=z>pto</p>",
+            // The author's width and height are ignored: the stored image's
+            // own width is what is shown.
+            "<p>cry<img src=https://t.example/clear.png alt=z width=100 height=100>pto</p>",
+            "<p><a href=https://a.example/>cry<img src=https://t.example/dot.png alt=z>pto</a></p>",
+            "<p><a href=https://a.example/>cry<img src=https://t.example/dot.png alt=z></a>pto</p>",
+            "<pre>cry<img src=https://t.example/dot.png alt=z>pto</pre>",
+            "<p><b>cry</b><img src=https://t.example/photo.png alt=z><i>pto</i></p>",
+            "<p>cry<img src=https://t.example/dot.png>pto</p>",
+            "<p>cry<img src=https://t.example/clear.png alt=\" \">pto</p>",
+        };
+        for (const QString &input : html) {
+            const QString read =
+                FeedParser::plainText(Sanitizer::toRichText(input, base, index), FeedParser::InlineTags::Join)
+                    .simplified();
+            QVERIFY2(read == "cry z pto" || read == "crypto", qPrintable(read));
+            // The description itself is not shown beside the image.
+            QStringList expected = read.split(' ');
+            expected.removeAll("z");
+            const auto [words, images] = shownWords(Sanitizer::toRichText(input, base, shown));
+            QCOMPARE(images.size(), 1);
+            QVERIFY2(words == expected, qPrintable(input + ": " + words.join('|')));
+        }
+        const QString img = "<img src=\"" + QUrl::fromLocalFile(dot).toString(QUrl::FullyEncoded)
+                            + "\" width=\"1\" style=\"max-width: 100%\">";
+        QCOMPARE(Sanitizer::toRichText(html.at(0), base, shown), "<p>cry" + img + " pto</p>");
+        // The space goes outside a link the image ends, so no underline runs
+        // on past it, and none goes before a space of the author's.
+        QCOMPARE(Sanitizer::toRichText(html.at(3), base, shown),
+                 "<p><a href=\"https://a.example/\">cry" + img + "</a> pto</p>");
+        QCOMPARE(Sanitizer::toRichText("<p>cry<img src=https://t.example/dot.png alt=z> pto</p>", base, shown),
+                 "<p>cry" + img + " pto</p>");
+        // An image alone in its block, or in a link alone in its block, is
+        // followed by no space, which would add an underline or a line's
+        // height.
+        QCOMPARE(Sanitizer::toRichText("<p><img src=https://t.example/photo.png alt=z></p>", base, shown),
+                 "<p><img src=\"" + QUrl::fromLocalFile(photo).toString(QUrl::FullyEncoded)
+                     + "\" width=\"400\" style=\"max-width: 100%\"></p>");
+        QCOMPARE(Sanitizer::toRichText("<p><a href=https://a.example/><img src=https://t.example/dot.png alt=z></a></p>",
+                                       base, shown),
+                 "<p><a href=\"https://a.example/\">" + img + "</a></p>");
+        // Nor is one at the start of a line of code preceded by one.
+        QCOMPARE(Sanitizer::toRichText("<pre>cry\n<img src=https://t.example/dot.png alt=z>pto</pre>", base, shown),
+                 "<pre>cry\n" + img + " pto</pre>");
+        // What follows a described image is parted from it, punctuation too,
+        // as the rules read it.
+        const QString nice = "<p>nice<img src=https://t.example/dot.png alt=🙂>.</p>";
+        QCOMPARE(FeedParser::plainText(Sanitizer::toRichText(nice, base, index), FeedParser::InlineTags::Join)
+                     .simplified(),
+                 QString("nice 🙂 ."));
+        QCOMPARE(Sanitizer::toRichText(nice, base, shown), "<p>nice" + img + " .</p>");
+        // Until it is shown, the label parts them as it always did.
+        QCOMPARE(Sanitizer::toRichText(html.at(0), base),
+                 QString("<p>cry<a href=\"https://t.example/dot.png\">[image: z]</a>pto</p>"));
+        // The photo keeps its width, as does one with no description, which
+        // parts the words beside it though the rules read them as one.
+        QCOMPARE(shownWords(Sanitizer::toRichText(html.at(5), base, shown)).second, QList<qreal>{400});
+        const auto [bare, bareImages] =
+            shownWords(Sanitizer::toRichText("<p>cry<img src=https://t.example/photo.png>pto</p>", base, shown));
+        QCOMPARE(bareImages, QList<qreal>{400});
+        QCOMPARE(bare, (QStringList{"cry", "pto"}));
+        // A Markdown article's rules read the label, described or not, and
+        // the reader shows the image with a space after it.
+        for (const QString &alt : {QString("z"), QString(" ")}) {
+            const QString markdown = "cry![" + alt + "](https://t.example/dot.png)pto";
+            QCOMPARE(Markdown::plainText(markdown), QString(alt == "z" ? "cry[image: z]pto" : "cry[image]pto"));
+            const auto [words, images] = shownWords(Markdown::toRichText(markdown, {&local, nullptr}));
+            QCOMPARE(images.size(), 1);
+            QCOMPARE(words, (QStringList{"cry", "pto"}));
+        }
+        // One with no alt text at all Qt leaves out, there and here alike.
+        const QString bareMarkdown = "cry![](https://t.example/dot.png)pto";
+        QCOMPARE(Markdown::plainText(bareMarkdown), QString("crypto"));
+        QCOMPARE(Markdown::toRichText(bareMarkdown, {&local, nullptr}), QString("<p>crypto</p>"));
+    }
+
+    // A feed that splits a word with a described image of a pixel has the
+    // reader show it split once its images are fetched, as the rules, the
+    // search, and saved views read it: a rule for "crypto" passes the
+    // article by, as does the search for it, while a rule for a half finds
+    // it. With no description, they read one word, and the reader shows one.
+    void tinyImagesSplitWordsAsTheReaderShows()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        FakeHttpServer server;
+        server.serve("/dot.png", png(1, 1), "image/png");
+        const QByteArray dot = server.url("/dot.png").toString().toUtf8();
+        using KeywordFilter::Target;
+        using KeywordFilter::Type;
+        const QByteArray xml =
+            "<rss xmlns:content=\"http://purl.org/rss/1.0/modules/content/\"><channel>"
+            "<item><guid>described</guid><title>Described</title><description>Summary</description>"
+            "<pubDate>Tue, 20 Jan 2026 12:00:00 GMT</pubDate>"
+            "<content:encoded>&lt;p&gt;all about cry&lt;img src=\"" + dot + "\" alt=\"z\"&gt;pto today&lt;/p&gt;"
+            "</content:encoded></item>"
+            "<item><guid>bare</guid><title>Bare</title><description>Summary</description>"
+            "<pubDate>Mon, 19 Jan 2026 12:00:00 GMT</pubDate>"
+            "<content:encoded>&lt;p&gt;all about cry&lt;img src=\"" + dot + "\"&gt;pto today&lt;/p&gt;"
+            "</content:encoded></item>"
+            "<item><guid>whole</guid><title>Whole</title><description>Summary</description>"
+            "<pubDate>Sun, 18 Jan 2026 12:00:00 GMT</pubDate>"
+            "<content:encoded>crypto</content:encoded></item>"
+            "</channel></rss>";
+        const auto parsed = FeedParser::parse(xml, QUrl("https://a.example.com/feed"));
+        QVERIFY(parsed && parsed->items.size() == 3);
+        {
+            Store store;
+            QVERIFY2(store.open(), qPrintable(store.lastError()));
+            const qint64 feed = store.addFeed("https://a.example.com/feed", "A");
+            QCOMPARE(store.saveItems(feed, parsed->items), 3);
+            const QString flags = "SELECT filter_flags FROM items WHERE guid = '%1'";
+            for (const Type type : {Type::Contains, Type::Word}) {
+                QVERIFY(store.setFilterRules(
+                    {filterRule("crypto", Target::Any, type, KeywordFilter::Action::Highlight),
+                     filterRule("pto", Target::Any, Type::Word, KeywordFilter::Action::MarkRead)}));
+                QCOMPARE(rawCount(Paths::databaseFile(), flags.arg("whole")), 2);
+                QCOMPARE(rawCount(Paths::databaseFile(), flags.arg("described")), 4);
+                QCOMPARE(rawCount(Paths::databaseFile(), flags.arg("bare")), 2);
+            }
+            QStringList found = searchTitles(store, "crypto");
+            found.sort();
+            QCOMPARE(found, (QStringList{"Bare", "Whole"}));
+            QCOMPARE(searchTitles(store, "cry pto"), QStringList{"Described"});
+        }
+
+        Backend backend;
+        Thumbnails::Limits limits = Backend::imageLimits();
+        limits.publicHostsOnly = false;
+        backend.setImageLimits(limits);
+        const QMap<QString, QStringList> expected{{"Described", {"all", "about", "cry", "pto", "today"}},
+                                                  {"Bare", {"all", "about", "crypto", "today"}}};
+        for (int row = 0; row < 2; ++row) {
+            backend.selectArticle(row);
+            const QString title = backend.articleTitle();
+            QVERIFY2(expected.contains(title), qPrintable(title));
+            QVERIFY(!backend.articleImagesShown());
+            backend.loadArticleImages();
+            QTRY_VERIFY(backend.articleHtml().contains("<img"));
+            const auto [words, images] = shownWords(backend.articleHtml());
+            QCOMPARE(images.size(), 1);
+            QVERIFY(images.at(0) < 2);
+            QCOMPARE(words, expected.value(title));
+        }
+    }
+
     // A slot released on another thread is given back on the Fetcher's.
     void fetcherTakesAReleaseFromAnotherThread()
     {
@@ -29870,6 +30049,49 @@ private:
         buffer.open(QIODevice::WriteOnly);
         image.save(&buffer, "PNG");
         return data;
+    }
+
+    // The words the reader shows for `html`, as Qt lays it out, and the
+    // width each image (U+FFFC) takes on its line. Blanks and line ends
+    // part words, and so does an image at least half a space wide; a
+    // narrower one is no gap a reader sees, so the words beside it run on.
+    static std::pair<QStringList, QList<qreal>> shownWords(const QString &html)
+    {
+        QTextDocument document;
+        document.setHtml(html);
+        document.setTextWidth(10000);
+        document.documentLayout()->documentSize();
+        const qreal gap = QFontMetricsF(document.defaultFont()).horizontalAdvance(' ') / 2;
+        if (!QTest::qVerify(gap > 1, "gap > 1", "a space too narrow to tell a gap by", __FILE__, __LINE__))
+            return {};
+        QStringList words;
+        QList<qreal> images;
+        QString word;
+        const auto part = [&] {
+            if (!word.isEmpty())
+                words << word;
+            word.clear();
+        };
+        for (QTextBlock block = document.begin(); block.isValid(); block = block.next()) {
+            part();
+            const QString text = block.text();
+            for (int i = 0; i < int(text.size()); ++i) {
+                const QChar character = text.at(i);
+                if (character == QChar::ObjectReplacementCharacter) {
+                    const QTextLine line = block.layout()->lineForTextPosition(i);
+                    const qreal width = line.cursorToX(i + 1) - line.cursorToX(i);
+                    images << width;
+                    if (width >= gap)
+                        part();
+                } else if (character.isSpace()) {
+                    part();
+                } else {
+                    word += character;
+                }
+            }
+        }
+        part();
+        return {words, images};
     }
 
     // A solid JPEG of this size, progressive when asked.
