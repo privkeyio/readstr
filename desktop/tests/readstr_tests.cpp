@@ -18070,6 +18070,20 @@ private slots:
         // on past it, and none goes before a space of the author's.
         QCOMPARE(Sanitizer::toRichText(html.at(3), base, shown),
                  "<p><a href=\"https://a.example/\">cry" + img + "</a> pto</p>");
+        // Nor inside one for a format character the rules ignore as
+        // invisible, which parts no words: the space waits for what follows.
+        const QString hidden =
+            "<p><a href=https://a.example/>cry<img src=https://t.example/dot.png alt=z>&#x200B;</a>pto</p>";
+        QCOMPARE(Sanitizer::toRichText(hidden, base, index),
+                 QString("<p><a href=\"https://a.example/\">cry z ") + QChar(0x200B) + "</a>pto</p>");
+        QCOMPARE(Sanitizer::toRichText(hidden, base, shown),
+                 "<p><a href=\"https://a.example/\">cry" + img + QChar(0x200B) + "</a> pto</p>");
+        QCOMPARE(shownWords(Sanitizer::toRichText(hidden, base, shown)).first,
+                 (QStringList{QString("cry") + QChar(0x200B), "pto"}));
+        QCOMPARE(Sanitizer::toRichText("<p>cry<img src=https://t.example/dot.png alt=z>&#x200B;</p>", base, shown),
+                 "<p>cry" + img + QChar(0x200B) + "</p>");
+        QCOMPARE(Sanitizer::toRichText("<p>cry<img src=https://t.example/dot.png alt=z>&#x200B; pto</p>", base, shown),
+                 "<p>cry" + img + QChar(0x200B) + " pto</p>");
         QCOMPARE(Sanitizer::toRichText("<p>cry<img src=https://t.example/dot.png alt=z> pto</p>", base, shown),
                  "<p>cry" + img + " pto</p>");
         // An image alone in its block, or in a link alone in its block, is

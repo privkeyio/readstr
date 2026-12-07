@@ -73,6 +73,12 @@ bool isSpace(QChar character) {
     return character == ' ' || character == '\t' || character == '\n' || character == '\r' || character == '\f';
 }
 
+// Spaces, and format characters the filter rules ignore as invisible, are no
+// part of a word they read.
+bool isWordless(uint point) {
+    return QChar::isSpace(point) || (KeywordFilter::isInvisible(point) && QChar::category(point) == QChar::Other_Format);
+}
+
 // A break opportunity for Qt's line layout; a no-break space is none.
 bool breaksLines(QChar character) {
     return isSpace(character) || (character.isSpace() && character != QChar::Nbsp);
@@ -328,7 +334,13 @@ public:
         // differently than it is. The direction marks stay: right-to-left
         // articles need them to place punctuation and numbers.
         decoded.removeIf(isDirectionOverride);
-        if (!decoded.isEmpty() && takeImageGap() && !decoded.front().isSpace())
+        const QList<uint> points = QStringView(decoded).toUcs4();
+        const auto word = std::find_if_not(points.cbegin(), points.cend(), isWordless);
+        // Invisible format characters alone leave the gap to what follows
+        // them, so it does not end a link: `<a>cry<img alt=z>&#x200B;</a>pto`.
+        // A space of the author's before the first word stands in for it.
+        const bool spaced = std::any_of(points.cbegin(), word, [](uint point) { return QChar::isSpace(point); });
+        if ((spaced || word != points.cend()) && takeImageGap() && !spaced)
             decoded.prepend(QLatin1Char(' '));
         for (const QChar character : decoded)
             if (!isSpace(character)) {
@@ -343,14 +355,7 @@ public:
         // loose. Any other character, a format character the rules read
         // (U+0600, U+FFFB) or a mark they ignore (U+034F), gets one.
         const bool loose = m_out.size() == m_looseAt;
-        bool shown = false;
-        if (loose) {
-            const QList<uint> points = QStringView(decoded).toUcs4();
-            shown = std::any_of(points.cbegin(), points.cend(), [](uint point) {
-                return !QChar::isSpace(point)
-                       && !(KeywordFilter::isInvisible(point) && QChar::category(point) == QChar::Other_Format);
-            });
-        }
+        const bool shown = loose && word != points.cend();
         if (shown)
             keepLooseText();
         // The reader wraps a pre's text, blanks and all, and Qt's line
