@@ -2265,7 +2265,9 @@ private slots:
     // two articles. The elements are told by their whole local name, in any
     // namespace, a start tag ends at the first '>' outside its quoted
     // attribute values, and an element ends at its own end tag outside a
-    // CDATA section.
+    // CDATA section, past the end tag of any child of its name, whose text
+    // the guid holds too. A name is read to its end through a character
+    // whose UTF-8 bytes include 0xA0 ("à" is C3 A0), which is no space.
     void windows1252ReferencesLeaveItemKeysAsWritten()
     {
         const QString control(QChar(0x92));
@@ -2278,19 +2280,25 @@ private slots:
             "<description>it&#146;s</description></item>"
             "<item><title>Don&#146;t</title><guid><![CDATA[x</guid>]]>&#146;</guid><links>l</links>"
             "<guidance>&#146;</guidance><description>it&#146;s</description></item>"
+            "<item><title>Don&#146;t</title><guid isPermaLink=\"false\">a<guid>b</guid>c&#146;d<guid/></guid>"
+            "<description>it&#146;s</description></item>"
+            "<item><title>Don&#146;t</title><rà:guid xmlns:rà=\"http://purl.org/rss/1.0/\">e&#146;f</rà:guid></item>"
             "</channel></rss>";
         const auto parsed = FeedParser::parse(rss, QUrl("https://a.example.com/feed"));
-        QVERIFY(parsed && parsed->items.size() == 5);
+        QVERIFY(parsed && parsed->items.size() == 7);
         const QList<ParsedItem> &items = parsed->items;
         QCOMPARE(items.at(0).guid, "tag:a.example,2024:don" + control + "t");
         QCOMPARE(items.at(1).guid, QString("https://a.example/don%C2%92t"));
         QCOMPARE(items.at(2).guid, QString("tag:a.example,2024:wait"));
         QCOMPARE(items.at(3).guid, QString("https://a.example/at%C2%92om"));
         QCOMPARE(items.at(4).guid, "x</guid>" + control);
+        QCOMPARE(items.at(5).guid, "abc" + control + "d");
+        QCOMPARE(items.at(6).guid, "e" + control + "f");
         for (const ParsedItem &item : items)
             QCOMPARE(item.title, QString(u"Don’t"));
         QCOMPARE(items.at(3).summary, QString(u"it’s"));
         QCOMPARE(items.at(4).summary, QString(u"it’s"));
+        QCOMPARE(items.at(5).summary, QString(u"it’s"));
 
         const QByteArray atom = "<feed xmlns=\"http://www.w3.org/2005/Atom\"><entry><id>urn:a&#146;b</id>"
                                 "<link href=\"https://a.example/e&#146;\"/><title>it&#146;s</title></entry></feed>";
@@ -2313,7 +2321,7 @@ private slots:
                 older.title = "Don t";
                 stored << older;
             }
-            QCOMPARE(store.saveItems(feed, stored), 5);
+            QCOMPARE(store.saveItems(feed, stored), 7);
             for (const ParsedItem &item : items)
                 QVERIFY(store.setRead(articleIdOf(store, item.guid.toUtf8().constData()), true));
         }
@@ -2321,9 +2329,9 @@ private slots:
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
         QCOMPARE(store.saveItems(feed, items), 0);
-        QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM items"), 5);
+        QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM items"), 7);
         QCOMPARE(rawCount(path, QString::fromUtf8("SELECT COUNT(*) FROM items WHERE is_read = 1 AND title = 'Don’t'")),
-                 5);
+                 7);
 
         const auto twins = FeedParser::parse("<rss><channel><item><title>A</title><guid>a&#146;b</guid></item>"
                                              "<item><title>B</title><guid>a&#8217;b</guid></item></channel></rss>",
@@ -2567,6 +2575,54 @@ private slots:
                                             .arg(added.guid)),
                          1);
         }
+    }
+
+    // A row given a new key is not given another by a later fetch. The row
+    // an older readstr stored for "Bulletin" with a control character in
+    // its content takes the key "Bulletin" with ’ has now; when the feed
+    // later lists only "Bulletin—" with that content, one of its older keys
+    // ("Bulletin—" read as "Bulletin") is that new key, but the row stays
+    // with its article and its star, and "Bulletin—" is added beside it.
+    // So it does after its feed is removed and put back.
+    void windows1252RekeyGivesARowOneNewKey()
+    {
+        const auto item = [](const QString &title, const QString &content) {
+            ParsedItem item;
+            item.guid = FeedParser::fallbackGuid(title, content);
+            item.title = title;
+            item.content = content;
+            return item;
+        };
+        const ParsedItem older = item("Bulletin", "it" + QString(QChar(0x92)) + "s");
+        const ParsedItem bulletin = item("Bulletin", QString(u"it’s"));
+        const ParsedItem dash = item(QString(u"Bulletin—"), QString(u"it’s"));
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        qint64 feed = 0, starred = 0;
+        {
+            Store store;
+            QVERIFY2(store.open(path), qPrintable(store.lastError()));
+            feed = store.addFeed("https://a.example.com/feed", "A");
+            QCOMPARE(store.saveItems(feed, {older}), 1);
+            starred = articleIdOf(store, older.guid.toUtf8().constData());
+            QVERIFY(store.setStarred(starred, true));
+        }
+        QCOMPARE(rawExec(path, "PRAGMA user_version = 18"), QString());
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        const QString row = QString("SELECT COUNT(*) FROM items WHERE id = %1 AND guid = '%2' AND is_starred = 1");
+        QCOMPARE(store.saveItems(feed, {bulletin}), 0);
+        QCOMPARE(rawCount(path, row.arg(starred).arg(bulletin.guid)), 1);
+        FeedSnapshot snapshot;
+        QVERIFY(store.removeFeed(feed, &snapshot));
+        QVERIFY2(store.restoreFeed(snapshot), qPrintable(store.lastError()));
+        QCOMPARE(store.saveItems(feed, {dash}), 1);
+        QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM items"), 2);
+        QCOMPARE(rawCount(path, row.arg(starred).arg(bulletin.guid)), 1);
+        QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM items WHERE id != %1 AND guid = '%2' AND is_starred = 0")
+                                    .arg(starred)
+                                    .arg(dash.guid)),
+                 1);
     }
 
     // A row the migration keys by its decoded title keeps the reads synced
@@ -4487,18 +4543,21 @@ private slots:
     // A link resolved against xml:base can be an item's key, so an xml:base
     // value is read as an older readstr read it, with "&#146;" as the control
     // character it names, on any element. The element's other attributes,
-    // and the text inside it, still read as Windows-1252.
+    // and the text inside it, still read as Windows-1252. An attribute name
+    // holding "à", whose UTF-8 bytes C3 A0 include no space, is read whole.
     void windows1252ReferencesLeaveXmlBaseAsWritten()
     {
         const auto parsed = FeedParser::parse(
             "<rss><channel xml:base=\"https://a.example/d&#146;/\">"
             "<item><title>it&#146;s</title><link>p</link></item>"
             "<item a='&#146;' xml:base = 'e&#146;/' b=\"&#146;\"><title>it&#146;s</title><link>q</link></item>"
+            "<item aàb=\"x\" xml:base=\"https://b.example/d&#146;/\"><title>it&#146;s</title><link>r</link></item>"
             "</channel></rss>",
             QUrl("https://a.example/feed"));
-        QVERIFY(parsed && parsed->items.size() == 2);
+        QVERIFY(parsed && parsed->items.size() == 3);
         QCOMPARE(parsed->items.at(0).guid, QString("https://a.example/d%C2%92/p"));
         QCOMPARE(parsed->items.at(1).guid, QString("https://a.example/d%C2%92/e%C2%92/q"));
+        QCOMPARE(parsed->items.at(2).guid, QString("https://b.example/d%C2%92/r"));
         for (const ParsedItem &item : parsed->items)
             QCOMPARE(item.title, QString(u"it’s"));
 
@@ -4520,6 +4579,8 @@ private slots:
             "<rss>" + QByteArray("<a b=\"&#146;\" ").repeated(300000),
             "<rss><guid>" + QByteArray("</guid").repeated(500000) + "&#146;",
             "<rss>" + QByteArray("<link").repeated(500000) + "&#146;",
+            "<rss><guid>" + QByteArray("<guid>").repeated(500000) + "&#146;",
+            "<rss><guid>" + QByteArray("<guid a='>'/></guid ").repeated(300000) + "&#146;",
         };
         QElapsedTimer timer;
         timer.start();

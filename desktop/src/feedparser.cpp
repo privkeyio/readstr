@@ -357,6 +357,11 @@ void readAtom(QXmlStreamReader &xml, const QUrl &base, ParsedFeed &feed) {
     }
 }
 
+// Whether a byte is whitespace in XML: a space, tab, carriage return, or
+// line feed. QChar::isSpace() also takes 0x85 and 0xA0, which are bytes
+// within a UTF-8 character ("\xC3\xA0" is à), not characters of their own.
+bool isXmlSpace(char byte) { return byte == ' ' || byte == '\t' || byte == '\r' || byte == '\n'; }
+
 // Whether the document is in an encoding in which a byte below 0x80 that
 // follows another, or starts the document, is always that ASCII character:
 // UTF-8, which a document with no encoding declared is in, or one of the
@@ -371,7 +376,7 @@ bool referencesAreAscii(const QByteArray &data) {
     if (data.startsWith("\xFE\xFF") || data.startsWith("\xFF\xFE") || data.left(4).contains('\0'))
         return false;
     const QByteArrayView document = QByteArrayView(data).sliced(data.startsWith("\xEF\xBB\xBF") ? 3 : 0);
-    if (!document.startsWith("<?xml") || document.size() < 6 || !QChar::isSpace(uchar(document.at(5))))
+    if (!document.startsWith("<?xml") || document.size() < 6 || !isXmlSpace(document.at(5)))
         return true;
     QByteArrayView declaration = document.first(std::max<qsizetype>(document.indexOf("?>"), 0));
     const qsizetype encoding = declaration.indexOf("encoding");
@@ -404,18 +409,18 @@ bool referencesAreAscii(const QByteArray &data) {
 // A name in a tag ends at any byte no XML name holds. A '<' is among them,
 // so no scan of a name runs past the next tag, and a run of '<' is read in
 // linear time.
-bool isNameEnd(char byte) {
-    return byte == '>' || byte == '/' || byte == '<' || QChar::isSpace(uchar(byte));
-}
+bool isNameEnd(char byte) { return byte == '>' || byte == '/' || byte == '<' || isXmlSpace(byte); }
 
 // Where the element whose start tag begins at `start` ends, past its end
 // tag, when its local name is guid, id, or link, in any namespace (an
 // <atom:link>'s href, an Atom <id>); otherwise the byte after the '<'. A
 // start tag ends at the first '>' outside a quoted attribute value. The
-// element ends at the first end tag of its name outside a CDATA section,
-// comment, or processing instruction, so a "</guid>" in a CDATA section
-// within it is text. One left open runs to the end of the document, which
-// is copied as written, as a comment left open is.
+// element ends at the end tag of its name that closes it, outside a CDATA
+// section, comment, or processing instruction, so a "</guid>" in a CDATA
+// section within it is text. A child of the same name opens a level that
+// its own end tag closes, as the parser reads the text of every child into
+// the guid's. One left open runs to the end of the document, which is
+// copied as written, as a comment left open is.
 qsizetype identityElementEnd(QByteArrayView data, qsizetype start) {
     const qsizetype size = data.size();
     qsizetype nameEnd = start + 1;
@@ -425,21 +430,26 @@ qsizetype identityElementEnd(QByteArrayView data, qsizetype start) {
     const QByteArrayView local = name.sliced(name.indexOf(':') + 1);
     if (local != "guid" && local != "id" && local != "link")
         return start + 1;
-    char quote = 0;
-    qsizetype i = nameEnd;
-    for (; i < size; ++i) {
-        const char byte = data.at(i);
-        if (quote)
-            quote = byte == quote ? 0 : quote;
-        else if (byte == '"' || byte == '\'')
-            quote = byte;
-        else if (byte == '>')
-            break;
-    }
+    // The '>' that ends the start tag whose name ends at `i`, or `size`.
+    const auto tagEnd = [&](qsizetype i) {
+        char quote = 0;
+        for (; i < size; ++i) {
+            const char byte = data.at(i);
+            if (quote)
+                quote = byte == quote ? 0 : quote;
+            else if (byte == '"' || byte == '\'')
+                quote = byte;
+            else if (byte == '>')
+                break;
+        }
+        return i;
+    };
+    qsizetype i = tagEnd(nameEnd);
     if (i >= size)
         return size;
     if (data.at(i - 1) == '/')
         return i + 1;
+    int depth = 1;
     for (++i; i < size; ++i) {
         if (data.at(i) != '<')
             continue;
@@ -454,12 +464,23 @@ qsizetype identityElementEnd(QByteArrayView data, qsizetype start) {
                 break;
             }
         }
-        if (data.at(i) != '<' || !rest.startsWith("</") || !rest.sliced(2).startsWith(name))
+        if (data.at(i) != '<')
+            continue;
+        if (rest.sliced(1).startsWith(name) && i + 1 + name.size() < size
+            && isNameEnd(data.at(i + 1 + name.size())) && data.at(i + 1 + name.size()) != '<') {
+            i = tagEnd(i + 1 + name.size());
+            if (i >= size)
+                return size;
+            if (data.at(i - 1) != '/')
+                ++depth;
+            continue;
+        }
+        if (!rest.startsWith("</") || !rest.sliced(2).startsWith(name))
             continue;
         qsizetype end = i + 2 + name.size();
-        while (end < size && QChar::isSpace(uchar(data.at(end))))
+        while (end < size && isXmlSpace(data.at(end)))
             ++end;
-        if (end < size && data.at(end) == '>')
+        if (end < size && data.at(end) == '>' && --depth == 0)
             return end + 1;
     }
     return size;
@@ -472,7 +493,7 @@ qsizetype identityElementEnd(QByteArrayView data, qsizetype start) {
 std::pair<qsizetype, qsizetype> xmlBaseValue(QByteArrayView data, qsizetype start) {
     const qsizetype size = data.size();
     const auto skipSpace = [&](qsizetype i) {
-        while (i < size && QChar::isSpace(uchar(data.at(i))))
+        while (i < size && isXmlSpace(data.at(i)))
             ++i;
         return i;
     };

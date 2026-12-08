@@ -355,12 +355,19 @@ const QList<QStringList> migrations = {
         // article id here now is kept, so saveItems() gives a key read now
         // only to an article an older readstr keyed (windows1252LegacyKeys()),
         // never to one this readstr added under a key that happens to be
-        // such a guess. A library made at this version keeps 0. The table
-        // is made only if missing and its row replaced, so a library whose
-        // version was set back runs this again without failing.
+        // such a guess. A library made at this version keeps 0. Each row
+        // given a key so is listed in windows1252_rekeyed, and not given
+        // another: a guess made from a later article's text can be the key
+        // it now has ("Bulletin—" read as "Bulletin"), and that article
+        // would take its place. An id stays listed when its row is deleted:
+        // no other row is given it (AUTOINCREMENT), and restoreFeed() puts
+        // the same row back under it. The tables are made only if missing
+        // and the row replaced, so a library whose version was set back
+        // runs this again without failing.
         "CREATE TABLE IF NOT EXISTS windows1252_rekey (id INTEGER PRIMARY KEY CHECK (id = 1),"
         " last_item INTEGER NOT NULL)",
         "INSERT OR REPLACE INTO windows1252_rekey (id, last_item) SELECT 1, COALESCE(MAX(id), 0) FROM items",
+        "CREATE TABLE IF NOT EXISTS windows1252_rekeyed (id INTEGER PRIMARY KEY)",
     },
 };
 
@@ -2106,7 +2113,7 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
         return -1;
     }
     StoreQuery exists(m_db), upsert(m_db), version(m_db), replace(m_db), index(m_db), synced(m_db), rekey(m_db),
-        rekeyedRead(m_db), legacy(m_db);
+        rekeyedRead(m_db), legacy(m_db), rekeyed(m_db);
     synced.prepare(QStringLiteral("SELECT 1 FROM sync_read WHERE guid = ?"));
     rekey.prepare(QStringLiteral("UPDATE items SET guid = ? WHERE feed_id = ? AND guid = ?"));
     // Read on another device under the key a row is given, as the insert
@@ -2117,7 +2124,9 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
     rekeyedRead.prepare(QStringLiteral("UPDATE items SET is_read = 1 WHERE feed_id = ? AND guid = ? AND is_read = 0"
                                        " AND EXISTS (SELECT 1 FROM sync_read WHERE guid = ?)"));
     legacy.prepare(QStringLiteral("SELECT 1 FROM items WHERE feed_id = ? AND guid = ?"
-                                  " AND id <= (SELECT last_item FROM windows1252_rekey)"));
+                                  " AND id <= (SELECT last_item FROM windows1252_rekey)"
+                                  " AND id NOT IN (SELECT id FROM windows1252_rekeyed)"));
+    rekeyed.prepare(QStringLiteral("INSERT OR IGNORE INTO windows1252_rekeyed (id) VALUES (?)"));
     exists.prepare(QStringLiteral("SELECT id, title, author, summary, content, address, url, filter_flags FROM items"
                                   " WHERE feed_id = ? AND guid = ?"));
     upsert.prepare(QStringLiteral(
@@ -2298,7 +2307,8 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
         // migration, whose key no older readstr made. When more than one
         // row has one of the keys, or another item of this fetch has the
         // row's key too, nothing tells which is this article's, so none is
-        // taken and the article is added beside them.
+        // taken and the article is added beside them. A row given its key
+        // here is not given another (windows1252_rekeyed).
         if (isNew) {
             QStringList stored;
             for (const QString &key : olderKeys.at(i)) {
@@ -2310,8 +2320,15 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
                     stored << key;
                 legacy.finish();
             }
-            if (stored.size() == 1 && claimedBy.value(stored.first()) == item.guid && !rekeyFrom(stored))
-                return -1;
+            if (stored.size() == 1 && claimedBy.value(stored.first()) == item.guid) {
+                if (!rekeyFrom(stored))
+                    return -1;
+                if (!isNew) {
+                    rekeyed.addBindValue(exists.value(0));
+                    if (!rekeyed.exec())
+                        return failed(rekeyed);
+                }
+            }
         }
         qint64 rowId = 0;
         // A refresh sends most items again as they were; only new or changed
@@ -2397,6 +2414,7 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
     synced.finish();
     rekey.finish();
     rekeyedRead.finish();
+    rekeyed.finish();
     legacy.finish();
     if (!commit())
         return -1;
