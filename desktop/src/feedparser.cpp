@@ -13,6 +13,8 @@
 
 #include <algorithm>
 #include <iterator>
+#include <tuple>
+#include <utility>
 
 #include "keywordfilter.h"
 
@@ -355,8 +357,269 @@ void readAtom(QXmlStreamReader &xml, const QUrl &base, ParsedFeed &feed) {
     }
 }
 
+// Whether a byte is whitespace in XML: a space, tab, carriage return, or
+// line feed. QChar::isSpace() also takes 0x85 and 0xA0, which are bytes
+// within a UTF-8 character ("\xC3\xA0" is à), not characters of their own.
+bool isXmlSpace(char byte) { return byte == ' ' || byte == '\t' || byte == '\r' || byte == '\n'; }
+
+// Whether the document is in an encoding in which a byte below 0x80 that
+// follows another, or starts the document, is always that ASCII character:
+// UTF-8, which a document with no encoding declared is in, or one of the
+// single-byte encodings and the multibyte ones whose characters past ASCII
+// all begin with a byte from 0x80 up. A reference there is a run of ASCII
+// bytes, and "&#" is one wherever it stands. UTF-16 and UTF-32 write no
+// character as a single byte, and the stateful encodings (ISO-2022-JP,
+// HZ-GB-2312, UTF-7) write two-byte characters with bytes from 0x21 to 0x7E
+// after an escape, so "&#145;" may be part of a run of Japanese there. An
+// encoding not named here is taken for one of those.
+bool referencesAreAscii(const QByteArray &data) {
+    if (data.startsWith("\xFE\xFF") || data.startsWith("\xFF\xFE") || data.left(4).contains('\0'))
+        return false;
+    const QByteArrayView document = QByteArrayView(data).sliced(data.startsWith("\xEF\xBB\xBF") ? 3 : 0);
+    if (!document.startsWith("<?xml") || document.size() < 6 || !isXmlSpace(document.at(5)))
+        return true;
+    QByteArrayView declaration = document.first(std::max<qsizetype>(document.indexOf("?>"), 0));
+    const qsizetype encoding = declaration.indexOf("encoding");
+    if (encoding < 0)
+        return true;
+    declaration = declaration.sliced(encoding + 8).trimmed();
+    if (!declaration.startsWith('='))
+        return false;
+    declaration = declaration.sliced(1).trimmed();
+    if (declaration.isEmpty() || (declaration.front() != '"' && declaration.front() != '\''))
+        return false;
+    const qsizetype close = declaration.indexOf(declaration.front(), 1);
+    if (close < 0)
+        return false;
+    // Names are read alike with an underscore or a hyphen ("Shift_JIS",
+    // "EUC_JP", "ISO_8859-1").
+    const QByteArray name = declaration.sliced(1, close - 1).toByteArray().toLower().replace('_', '-');
+    // Whole names only: HZ-GB-2312 is stateful where GB2312 is not.
+    static const QSet<QByteArray> names{"utf-8", "utf8",  "us-ascii", "ascii",      "shift-jis", "sjis",
+                                        "cp932", "windows-31j", "big5", "big5-hkscs", "gbk",       "gb2312",
+                                        "cp936", "gb18030"};
+    if (names.contains(name))
+        return true;
+    for (const char *prefix : {"iso-8859-", "iso8859-", "windows-125", "cp125", "koi8-", "euc-"})
+        if (name.startsWith(prefix) && name.size() > qsizetype(qstrlen(prefix)))
+            return true;
+    return false;
+}
+
+// A name in a tag ends at any byte no XML name holds. A '<' is among them,
+// so no scan of a name runs past the next tag, and a run of '<' is read in
+// linear time.
+bool isNameEnd(char byte) { return byte == '>' || byte == '/' || byte == '<' || isXmlSpace(byte); }
+
+// Where the element whose start tag begins at `start` ends, past its end
+// tag, when its local name is guid, id, or link, in any namespace (an
+// <atom:link>'s href, an Atom <id>); otherwise the byte after the '<'. A
+// start tag ends at the first '>' outside a quoted attribute value. The
+// element ends at the end tag of its name that closes it, outside a CDATA
+// section, comment, or processing instruction, so a "</guid>" in a CDATA
+// section within it is text. A child of the same name opens a level that
+// its own end tag closes, as the parser reads the text of every child into
+// the guid's. One left open runs to the end of the document, which is
+// copied as written, as a comment left open is.
+qsizetype identityElementEnd(QByteArrayView data, qsizetype start) {
+    const qsizetype size = data.size();
+    qsizetype nameEnd = start + 1;
+    while (nameEnd < size && !isNameEnd(data.at(nameEnd)))
+        ++nameEnd;
+    const QByteArrayView name = data.sliced(start + 1, nameEnd - start - 1);
+    const QByteArrayView local = name.sliced(name.indexOf(':') + 1);
+    if (local != "guid" && local != "id" && local != "link")
+        return start + 1;
+    // The '>' that ends the start tag whose name ends at `i`, or `size`.
+    const auto tagEnd = [&](qsizetype i) {
+        char quote = 0;
+        for (; i < size; ++i) {
+            const char byte = data.at(i);
+            if (quote)
+                quote = byte == quote ? 0 : quote;
+            else if (byte == '"' || byte == '\'')
+                quote = byte;
+            else if (byte == '>')
+                break;
+        }
+        return i;
+    };
+    qsizetype i = tagEnd(nameEnd);
+    if (i >= size)
+        return size;
+    if (data.at(i - 1) == '/')
+        return i + 1;
+    int depth = 1;
+    for (++i; i < size; ++i) {
+        if (data.at(i) != '<')
+            continue;
+        const QByteArrayView rest = data.sliced(i);
+        for (const auto &[open, close] :
+             {std::pair{"<!--", "-->"}, std::pair{"<![CDATA[", "]]>"}, std::pair{"<?", "?>"}}) {
+            if (rest.startsWith(open)) {
+                const qsizetype end = data.indexOf(close, i + qstrlen(open));
+                if (end < 0)
+                    return size;
+                i = end + qstrlen(close) - 1;
+                break;
+            }
+        }
+        if (data.at(i) != '<')
+            continue;
+        if (rest.sliced(1).startsWith(name) && i + 1 + name.size() < size
+            && isNameEnd(data.at(i + 1 + name.size())) && data.at(i + 1 + name.size()) != '<') {
+            i = tagEnd(i + 1 + name.size());
+            if (i >= size)
+                return size;
+            if (data.at(i - 1) != '/')
+                ++depth;
+            continue;
+        }
+        if (!rest.startsWith("</") || !rest.sliced(2).startsWith(name))
+            continue;
+        qsizetype end = i + 2 + name.size();
+        while (end < size && isXmlSpace(data.at(end)))
+            ++end;
+        if (end < size && data.at(end) == '>' && --depth == 0)
+            return end + 1;
+    }
+    return size;
+}
+
+// Where the xml:base attribute's value in the start tag that begins at
+// `start` lies, from its opening quote to past its closing one, or an empty
+// range when the tag has none. The scan stops at a '<', which no attribute
+// value holds, so it never runs past the next tag.
+std::pair<qsizetype, qsizetype> xmlBaseValue(QByteArrayView data, qsizetype start) {
+    const qsizetype size = data.size();
+    const auto skipSpace = [&](qsizetype i) {
+        while (i < size && isXmlSpace(data.at(i)))
+            ++i;
+        return i;
+    };
+    qsizetype i = start + 1;
+    while (i < size && !isNameEnd(data.at(i)))
+        ++i;
+    for (;;) {
+        i = skipSpace(i);
+        const qsizetype nameStart = i;
+        while (i < size && !isNameEnd(data.at(i)) && data.at(i) != '=')
+            ++i;
+        if (i == nameStart)
+            return {};
+        const QByteArrayView name = data.sliced(nameStart, i - nameStart);
+        i = skipSpace(i);
+        if (i >= size || data.at(i) != '=')
+            return {};
+        i = skipSpace(i + 1);
+        if (i >= size || (data.at(i) != '"' && data.at(i) != '\''))
+            return {};
+        qsizetype close = i + 1;
+        while (close < size && data.at(close) != data.at(i) && data.at(close) != '<')
+            ++close;
+        if (close >= size || data.at(close) == '<')
+            return {};
+        if (name == "xml:base")
+            return {i, close + 1};
+        i = close + 1;
+    }
+}
+
+// QXmlStreamReader resolves a character reference itself, so the "&#146;" a
+// Windows-authored feed writes in its XML, in a title or in escaped HTML,
+// would reach the text as U+0092, a control character read as a space,
+// where an entity-escaped "&amp;#146;" reads as ’ (decodeEntity()). Each
+// reference from &#128; to &#159; is rewritten here to the character HTML
+// reads it as, before the reader sees the document, so both read alike. A
+// C1 control character the document holds as itself stays one, as in HTML;
+// the text comes from QXmlStreamReader with no trace of which it was, which
+// is why this works on the bytes. CDATA sections, comments, and processing
+// instructions hold no references, so what looks like one there is copied
+// as it is, and a "<!--" in a processing instruction opens no comment. Only
+// a document in an encoding in which a reference is a run of ASCII bytes is
+// rewritten (referencesAreAscii()); the Windows tools that write these
+// references write a single-byte encoding or UTF-8.
+//
+// An item's guid, Atom id, and link are its key in the library, and are
+// left as written (identityElementEnd()): rewritten, "a&#146;b" and
+// "a&#8217;b" would read alike and two articles would share one key, and
+// an item keyed so before would be keyed anew and added again. An xml:base
+// value is left as written on any element (xmlBaseValue()) for the same
+// reason, as a link resolved against it can be an item's key.
+QByteArray withWindows1252References(const QByteArray &data) {
+    if (!data.contains("&#") || !referencesAreAscii(data))
+        return data;
+    const QByteArrayView view(data);
+    const qsizetype size = data.size();
+    QByteArray rewritten;
+    qsizetype last = 0;
+    qsizetype baseStart = 0, baseEnd = 0;
+    for (qsizetype i = 0; i < size;) {
+        if (i >= baseStart && i < baseEnd) {
+            i = baseEnd;
+            continue;
+        }
+        if (data.at(i) == '<') {
+            const auto skips = [&](QByteArrayView open, QByteArrayView close) {
+                if (!view.sliced(i).startsWith(open))
+                    return false;
+                const qsizetype end = view.indexOf(close, i + open.size());
+                i = end < 0 ? size : end + close.size();
+                return true;
+            };
+            if (!skips("<!--", "-->") && !skips("<![CDATA[", "]]>") && !skips("<?", "?>")) {
+                const qsizetype end = identityElementEnd(view, i);
+                if (end == i + 1)
+                    std::tie(baseStart, baseEnd) = xmlBaseValue(view, i);
+                i = end;
+            }
+            continue;
+        }
+        if (data.at(i) != '&' || i + 1 >= size || data.at(i + 1) != '#') {
+            ++i;
+            continue;
+        }
+        // XML writes a hexadecimal reference with a lowercase x only.
+        const bool hex = i + 2 < size && data.at(i + 2) == 'x';
+        qsizetype end = i + (hex ? 3 : 2);
+        const qsizetype digits = end;
+        char32_t code = 0;
+        for (; end < size; ++end) {
+            const char byte = data.at(end);
+            const char lower = char(byte | 0x20);
+            int value = 0;
+            if (byte >= '0' && byte <= '9')
+                value = byte - '0';
+            else if (hex && lower >= 'a' && lower <= 'f')
+                value = lower - 'a' + 10;
+            else
+                break;
+            // Past the last code point it stops counting, so leading zeros
+            // still read and a long run of digits cannot overflow.
+            code = std::min<char32_t>(code * (hex ? 16 : 10) + value, 0x110000);
+        }
+        if (end == digits || end >= size || data.at(end) != ';') {
+            i = end;
+            continue;
+        }
+        const char32_t character = FeedParser::windows1252Reference(code);
+        if (character != code) {
+            if (rewritten.isEmpty())
+                rewritten.reserve(size + 64);
+            rewritten += view.sliced(last, i - last);
+            rewritten += "&#" + QByteArray::number(uint(character)) + ';';
+            last = end + 1;
+        }
+        i = end + 1;
+    }
+    if (last == 0)
+        return data;
+    rewritten += view.sliced(last);
+    return rewritten;
+}
+
 std::optional<ParsedFeed> parseXml(const QByteArray &data, const QUrl &base, QString *error) {
-    QXmlStreamReader xml(data);
+    QXmlStreamReader xml(withWindows1252References(data));
     while (!xml.atEnd() && !xml.isStartElement()) {
         xml.readNext();
         if (FeedParser::declaresEntities(xml)) {
@@ -566,7 +829,11 @@ QString decodeEntity(const QString &name) {
         const uint code = name.at(1).toLower() == 'x' ? name.mid(2).toUInt(&ok, 16) : name.mid(1).toUInt(&ok, 10);
         if (!ok || code == 0 || code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF))
             return {};
-        const char32_t character = code;
+        // Feeds written with Windows tools refer to its punctuation by its
+        // byte there, "don&#146;t" for "don’t", which as a code point is a
+        // control character the reader and the rules read as a space. HTML
+        // reads those references as Windows-1252, and so does this.
+        const char32_t character = FeedParser::windows1252Reference(code);
         return QString::fromUcs4(&character, 1);
     }
     // HTML 4's Latin-1 names, one for each character from U+00A0 to U+00FF
@@ -602,10 +869,10 @@ QString decodeEntity(const QString &name) {
     return named.value(name, QString());
 }
 
-// Decodes each character reference whose name (or "#" and number) `decodes`
-// accepts, leaving the others as written.
-template <typename Predicate>
-QString decodeEntitiesWhere(const QString &text, Predicate decodes) {
+// Replaces each character reference with what `decode` gives for its name
+// (or "#" and number), leaving it as written where that is a null string.
+template <typename Decoder>
+QString decodeEntitiesWith(const QString &text, Decoder decode) {
     // A name may hold digits after its first letter, as &sup2; and &frac14; do.
     static const QRegularExpression entity(QStringLiteral("&(#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6}|[A-Za-z][A-Za-z0-9]{1,7});"));
     if (!text.contains('&'))
@@ -620,7 +887,7 @@ QString decodeEntitiesWhere(const QString &text, Predicate decodes) {
     while (matches.hasNext()) {
         const auto match = matches.next();
         const QString name = match.captured(1);
-        const QString replacement = decodes(name) ? decodeEntity(name) : QString();
+        const QString replacement = decode(name);
         decoded += QStringView(text).mid(last, match.capturedStart() - last);
         decoded += replacement.isNull() ? match.captured() : replacement;
         last = match.capturedEnd();
@@ -701,7 +968,7 @@ QString plainText(const QString &html, InlineTags inlineTags) {
     return cleanText(decodeEntities(text));
 }
 
-QString decodeEntities(const QString &text) { return decodeEntitiesWhere(text, [](const QString &) { return true; }); }
+QString decodeEntities(const QString &text) { return decodeEntitiesWith(text, decodeEntity); }
 
 QString decodeAddedLatin1Entities(const QString &text) {
     // The names decodeEntity() knew before it learned all of HTML 4's
@@ -710,8 +977,33 @@ QString decodeAddedLatin1Entities(const QString &text) {
     static const QSet<QString> earlier{"amp",   "lt",    "gt",    "quot",   "apos", "nbsp", "ndash", "mdash",
                                        "hellip", "lsquo", "rsquo", "ldquo", "rdquo", "copy", "reg",  "trade",
                                        "laquo", "raquo", "middot", "bull",   "euro", "pound", "deg",  "times"};
-    return decodeEntitiesWhere(text,
-                               [](const QString &name) { return !name.startsWith('#') && !earlier.contains(name); });
+    return decodeEntitiesWith(text, [](const QString &name) {
+        return !name.startsWith('#') && !earlier.contains(name) ? decodeEntity(name) : QString();
+    });
+}
+
+QString decodeC1References(const QString &text) {
+    return decodeEntitiesWith(text, [](const QString &name) {
+        if (!name.startsWith('#'))
+            return QString();
+        bool ok = false;
+        const uint code = name.at(1).toLower() == 'x' ? name.mid(2).toUInt(&ok, 16) : name.mid(1).toUInt(&ok, 10);
+        return ok && code >= 0x80 && code <= 0x9F ? QString(QChar(code)) : QString();
+    });
+}
+
+char32_t windows1252Reference(char32_t code) {
+    // HTML's table for the numeric character reference end state, from 0x80
+    // to 0x9F; a zero is a byte Windows-1252 leaves undefined.
+    static constexpr char16_t windows1252[] = {
+        0x20AC, 0,      0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160,
+        0x2039, 0x0152, 0,      0x017D, 0,      0,      0x2018, 0x2019, 0x201C, 0x201D, 0x2022,
+        0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0,      0x017E, 0x0178};
+    static_assert(std::size(windows1252) == 0xA0 - 0x80);
+    if (code < 0x80 || code >= 0xA0)
+        return code;
+    const char16_t character = windows1252[code - 0x80];
+    return character ? character : code;
 }
 
 QString fallbackGuid(const QString &title, const QString &content) {

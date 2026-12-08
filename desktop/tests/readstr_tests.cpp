@@ -978,12 +978,12 @@ private slots:
         {
             Store store;
             QVERIFY2(store.open(path), qPrintable(store.lastError()));
-            QCOMPARE(store.schemaVersion(), 18);
+            QCOMPARE(store.schemaVersion(), 19);
             QVERIFY(store.addFeed("https://a.example.com/feed", "A"));
         }
         Store again;
         QVERIFY2(again.open(path), qPrintable(again.lastError()));
-        QCOMPARE(again.schemaVersion(), 18);
+        QCOMPARE(again.schemaVersion(), 19);
         QCOMPARE(again.feeds().size(), 1);
 
         QSqlDatabase raw = QSqlDatabase::addDatabase("QSQLITE", "raw");
@@ -1086,7 +1086,7 @@ private slots:
         }
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 18);
+        QCOMPARE(store.schemaVersion(), 19);
         QCOMPARE(searchTitles(store, "engine"), QStringList{"Kept title"});
         QCOMPARE(searchTitles(store, "lovelace"), QStringList{"Kept title"});
         QCOMPARE(searchTitles(store, "summary"), QStringList{"Kept title"});
@@ -1132,7 +1132,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 18);
+        QCOMPARE(store.schemaVersion(), 19);
         QCOMPARE(searchTitles(store, "cooperate"), QStringList{title});
         QCOMPARE(searchTitles(store, "café"), QStringList{title});
         QVERIFY(searchTitles(store, "operate").isEmpty());
@@ -1178,7 +1178,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 18);
+        QCOMPARE(store.schemaVersion(), 19);
         const auto row = [&path](const char *guid, const QString &column) {
             QString value;
             {
@@ -1262,7 +1262,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 18);
+        QCOMPARE(store.schemaVersion(), 19);
         QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM items WHERE guid = '%1' AND title = 'Crème'"
                                         " AND is_read = 1").arg(creme.guid)),
                  1);
@@ -1306,7 +1306,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 18);
+        QCOMPARE(store.schemaVersion(), 19);
         QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM items WHERE guid = '%1' AND title = 'Café notes'")
                                     .arg(decoded)),
                  1);
@@ -1393,7 +1393,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 18);
+        QCOMPARE(store.schemaVersion(), 19);
         QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM items WHERE title = 'éé'"), 2);
         QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM items WHERE guid = '%1'").arg(decoded)), 1);
         QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM items WHERE guid IN ('%1', '%2')").arg(first, second)),
@@ -1419,7 +1419,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 18);
+        QCOMPARE(store.schemaVersion(), 19);
         QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM feeds WHERE title = '%1' AND url = '%1'"
                                         " AND description = 'Café'")
                                     .arg(url)),
@@ -1460,7 +1460,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 18);
+        QCOMPARE(store.schemaVersion(), 19);
         QCOMPARE(store.articles({}).size(), 1);
         QCOMPARE(store.articles({}).first().title, QString("Tea notes"));
         const auto counts = store.counts();
@@ -1526,7 +1526,7 @@ private slots:
 
             Store store;
             QVERIFY2(store.open(path), qPrintable(store.lastError()));
-            QCOMPARE(store.schemaVersion(), 18);
+            QCOMPARE(store.schemaVersion(), 19);
             const QString flags = "SELECT filter_flags FROM items WHERE guid = '%1'";
             QCOMPARE(rawCount(path, flags.arg("content")), 1);
             QCOMPARE(rawCount(path, flags.arg("author")), 4);
@@ -1572,7 +1572,7 @@ private slots:
 
             Store store;
             QVERIFY2(store.open(path), qPrintable(store.lastError()));
-            QCOMPARE(store.schemaVersion(), 18);
+            QCOMPARE(store.schemaVersion(), 19);
             QCOMPARE(rawCount(path, "SELECT filter_flags FROM items"), 0);
             QCOMPARE(store.articles({}).size(), 1);
             // A pass over the library agrees.
@@ -1625,7 +1625,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 18);
+        QCOMPARE(store.schemaVersion(), 19);
         const QStringList guids{"hex", "padded", "upper", "markdown", "title"};
         const auto flags = [&path, &guids] {
             QList<int> list;
@@ -1696,7 +1696,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 18);
+        QCOMPARE(store.schemaVersion(), 19);
         const QStringList guids{"content", "hex", "title", "summary", "author", "highlight", "plain"};
         const auto flags = [&path, &guids] {
             QList<int> list;
@@ -1756,7 +1756,7 @@ private slots:
 
                 Store store;
                 QVERIFY2(store.open(path), qPrintable(store.lastError()));
-                QCOMPARE(store.schemaVersion(), 18);
+                QCOMPARE(store.schemaVersion(), 19);
                 QCOMPARE(rawCount(path, "SELECT filter_flags FROM items"), 0);
                 QCOMPARE(store.articles({}).size(), 1);
                 QCOMPARE(rawExec(path, "UPDATE filter_state SET applied = NULL"), QString());
@@ -1788,7 +1788,7 @@ private slots:
         QCOMPARE(rawExec(path, "PRAGMA user_version = 16"), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 18);
+        QCOMPARE(store.schemaVersion(), 19);
         QCOMPARE(rawCount(path, "SELECT filter_flags FROM items"), 2);
     }
 
@@ -1842,7 +1842,7 @@ private slots:
         QCOMPARE(rawExec(path, "DROP TRIGGER refuse"), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 18);
+        QCOMPARE(store.schemaVersion(), 19);
         QCOMPARE(rawCount(path, "SELECT count(*) FROM items WHERE filter_flags = 1"), 2);
         QCOMPARE(indexed(path, "crypto"), 2);
     }
@@ -1904,7 +1904,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 18);
+        QCOMPARE(store.schemaVersion(), 19);
         const QStringList guids{"fullwidth", "nbsp", "ligature", "decomposed", "author", "highlight", "plain"};
         const auto flags = [&path, &guids] {
             QList<int> list;
@@ -1973,7 +1973,7 @@ private slots:
         QCOMPARE(rawExec(path, "DROP TRIGGER refuse"), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 18);
+        QCOMPARE(store.schemaVersion(), 19);
         QCOMPARE(rawCount(path, "SELECT count(*) FROM items WHERE filter_flags = 1"), 2);
         QCOMPARE(indexed(path, "profit"), 2);
     }
@@ -2033,11 +2033,650 @@ private slots:
             QCOMPARE(rawExec(path, statement), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 18);
+        QCOMPARE(store.schemaVersion(), 19);
         QCOMPARE(rawCount(path, "SELECT count(*) FROM items WHERE filter_flags = 1"), 2);
         QCOMPARE(indexed(path, "profit"), 2);
         QCOMPARE(indexed(path, "refused"), 1);
         QCOMPARE(rawExec(path, "INSERT INTO items_fts(items_fts, rank) VALUES('integrity-check', 0)"), QString());
+    }
+
+    // A readstr older than migration 19 read "&#156;" as a control character,
+    // and so "c&#156;ur" as the two words "c ur" where the reader now shows
+    // "cœur". The migration makes again the summary it made from the
+    // content, leaving one the feed gave apart, and works out the flags and
+    // the index again, so the rules and the search read what the reader
+    // shows. A title it stored is no longer known and keeps its space until
+    // the feed's next fetch writes the one read now; that fetch finds an
+    // item keyed by its title and content under the key the older reading
+    // gave it, whether the reference was escaped or in the XML, rather than
+    // adding the article again, and the row keeps its read state.
+    void windows1252MigrationRereadsStoredArticles()
+    {
+        const QByteArray xml = "<rss><channel>"
+                               "<item><guid>desc</guid><title>Mon c&#156;ur</title>"
+                               "<description>&lt;p&gt;Mon c&amp;#156;ur bat&lt;/p&gt;</description></item>"
+                               "<item><title>Le c&amp;#156;ur</title><description>&lt;p&gt;sans lien&lt;/p&gt;"
+                               "</description></item>"
+                               "<item><title>Un c&#156;ur</title><description>&lt;p&gt;un c&#156;ur&lt;/p&gt;"
+                               "</description></item>"
+                               "</channel></rss>";
+        const auto parsed = FeedParser::parse(xml, QUrl("https://a.example.com/feed"));
+        QVERIFY(parsed && parsed->items.size() == 3);
+        const ParsedItem &escaped = parsed->items.at(1);
+        const ParsedItem &inXml = parsed->items.at(2);
+        QCOMPARE(escaped.title, QString(u"Le cœur"));
+        QCOMPARE(inXml.content, QString(u"<p>un cœur</p>"));
+        const QString olderContent = QString("<p>un c") + QChar(0x9C) + "ur</p>";
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        qint64 feed = 0;
+        {
+            Store store;
+            QVERIFY2(store.open(path), qPrintable(store.lastError()));
+            feed = store.addFeed("https://a.example.com/feed", "A");
+            QVERIFY(store.setFilterRules(
+                {filterRule("cœur", KeywordFilter::Target::Any, KeywordFilter::Type::Word)}));
+            // As the older readstr stored them.
+            QList<ParsedItem> items;
+            for (const auto &[guid, title, summary, content] :
+                 {std::tuple{QString("desc"), QString("Mon c ur"), QString("Mon c ur bat"),
+                             QString("<p>Mon c&#156;ur bat</p>")},
+                  std::tuple{QString("own"), QString("Apart"), QString("Written apart"), QString("<p>c&#156;ur</p>")},
+                  std::tuple{FeedParser::fallbackGuid("Le c ur", escaped.content), QString("Le c ur"),
+                             QString("sans lien"), escaped.content},
+                  std::tuple{FeedParser::fallbackGuid("Un c ur", olderContent), QString("Un c ur"),
+                             QString("un c ur"), olderContent},
+                  std::tuple{QString("empty"), QString("Empty"), QString(), QString("&#156;")}}) {
+                ParsedItem item;
+                item.guid = guid;
+                item.title = title;
+                item.summary = summary;
+                item.content = content;
+                items << item;
+            }
+            QCOMPARE(store.saveItems(feed, items), 3);
+            const QByteArray read = FeedParser::fallbackGuid("Un c ur", olderContent).toUtf8();
+            QVERIFY(store.setRead(articleIdOf(store, read.constData()), true));
+        }
+        QCOMPARE(rawExec(path, "UPDATE items SET filter_flags = 0"), QString());
+        QCOMPARE(rawExec(path, "INSERT OR REPLACE INTO items_fts (rowid, title, author, body)"
+                               " SELECT id, title, author, summary FROM items"),
+                 QString());
+        QCOMPARE(rawExec(path, "PRAGMA user_version = 18"), QString());
+        QCOMPARE(indexed(path, "\"cœur\""), 0);
+
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        QCOMPARE(store.schemaVersion(), 19);
+        const QString column = "SELECT %1 FROM items WHERE guid = '%2'";
+        const auto text = [&path](const QString &sql) {
+            QString value;
+            {
+                QSqlDatabase raw = QSqlDatabase::addDatabase("QSQLITE", "row");
+                raw.setDatabaseName(path);
+                if (raw.open()) {
+                    QSqlQuery query(raw);
+                    if (query.exec(sql) && query.next())
+                        value = query.value(0).toString();
+                }
+                raw.close();
+            }
+            QSqlDatabase::removeDatabase("row");
+            return value;
+        };
+        QCOMPARE(text(column.arg("summary", "desc")), QString(u"Mon cœur bat"));
+        QCOMPARE(text(column.arg("title", "desc")), QString("Mon c ur"));
+        QCOMPARE(text(column.arg("summary", "own")), QString("Written apart"));
+        // Content that read as nothing but a control character had an empty
+        // summary, made again too.
+        QCOMPARE(text(column.arg("summary", "empty")), QString(u"œ"));
+        QCOMPARE(rawCount(path, column.arg("filter_flags", "desc")), 1);
+        QCOMPARE(rawCount(path, column.arg("filter_flags", "own")), 1);
+        QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM items WHERE filter_flags = 0"), 3);
+        QCOMPARE(indexed(path, "\"cœur\""), 2);
+        QCOMPARE(rawExec(path, "INSERT INTO items_fts(items_fts, rank) VALUES('integrity-check', 0)"), QString());
+
+        QCOMPARE(store.saveItems(feed, parsed->items), 0);
+        QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM items"), 5);
+        QCOMPARE(text(column.arg("title", "desc")), QString(u"Mon cœur"));
+        QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM items WHERE guid = '%1' AND title = 'Le cœur'")
+                                    .arg(escaped.guid)),
+                 1);
+        QCOMPARE(rawCount(path, QString("SELECT is_read FROM items WHERE guid = '%1' AND title = 'Un cœur'"
+                                        " AND content = '<p>un cœur</p>'")
+                                    .arg(inXml.guid)),
+                 1);
+        QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM items WHERE filter_flags = 1"), 4);
+        QCOMPARE(indexed(path, "\"cœur\""), 4);
+        QCOMPARE(store.saveItems(feed, parsed->items), 0);
+        QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM items"), 5);
+    }
+
+    // The older key of an item keyed by its title and content can be the key
+    // of another article the feed still lists: "It’s fine" read with a space
+    // for its ’ is "It s fine", and "Loading…" is "Loading". That article's
+    // row is not taken, even one stored before the upgrade, so it keeps its
+    // read flag, and the new one is added beside it. A row no item of the
+    // fetch has is still found, with the title written as itself and the
+    // content's reference in the XML, as the guess that takes only the
+    // content's characters finds it.
+    void windows1252RekeyLeavesArticlesTheFeedStillLists()
+    {
+        const auto item = [](const QString &title, const QString &content) {
+            ParsedItem item;
+            item.guid = FeedParser::fallbackGuid(title, content);
+            item.title = title;
+            item.content = content;
+            return item;
+        };
+        const QString content = "<p>x</p>";
+        const QList<std::pair<QString, QString>> pairs{{QString("It s fine"), QString(u"It’s fine")},
+                                                       {QString("Loading"), QString(u"Loading…")}};
+        // Stored before the upgrade, so only the fetch's own guids keep the
+        // rows from being taken.
+        const auto seeded = [&](const QString &path, const QList<std::pair<QString, QString>> &live) {
+            qint64 feed = 0;
+            {
+                Store store;
+                if (!store.open(path))
+                    return qint64(0);
+                feed = store.addFeed("https://a.example.com/feed", "A");
+                for (const auto &[older, newer] : live) {
+                    const ParsedItem row = item(older, content);
+                    if (store.saveItems(feed, {row}) != 1
+                        || !store.setRead(articleIdOf(store, row.guid.toUtf8().constData()), true))
+                        return qint64(0);
+                }
+            }
+            return rawExec(path, "PRAGMA user_version = 18").isEmpty() ? feed : qint64(0);
+        };
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        const qint64 feed = seeded(path, pairs);
+        QVERIFY(feed > 0);
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        QCOMPARE(store.schemaVersion(), 19);
+        for (const auto &[older, newer] : pairs) {
+            const ParsedItem live = item(older, content);
+            QCOMPARE(store.saveItems(feed, {item(newer, content), live}), 1);
+            QCOMPARE(store.saveItems(feed, {live, item(newer, content)}), 0);
+            QCOMPARE(rawCount(path, QString("SELECT is_read FROM items WHERE guid = '%1' AND title = '%2'")
+                                        .arg(live.guid, older)),
+                     1);
+            QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM items WHERE title = '%1' AND is_read = 0")
+                                        .arg(newer)),
+                     1);
+        }
+        QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM items"), 4);
+
+        // The live article coming first in the fetch is left alone too.
+        {
+            QTemporaryDir otherDir;
+            const QString otherPath = otherDir.path() + "/readstr.db";
+            const qint64 otherFeed = seeded(otherPath, {pairs.first()});
+            QVERIFY(otherFeed > 0);
+            Store other;
+            QVERIFY2(other.open(otherPath), qPrintable(other.lastError()));
+            const ParsedItem live = item("It s fine", content);
+            QCOMPARE(other.saveItems(otherFeed, {live, item(QString(u"It’s fine"), content)}), 1);
+            QCOMPARE(rawCount(otherPath, QString("SELECT is_read FROM items WHERE guid = '%1' AND title = 'It s fine'")
+                                             .arg(live.guid)),
+                     1);
+            QCOMPARE(rawCount(otherPath, QString::fromUtf8("SELECT COUNT(*) FROM items WHERE title = 'It’s fine' AND is_read = 0")),
+                     1);
+        }
+
+        // Stored before the upgrade, as only such a row is looked for.
+        QTemporaryDir olderDir;
+        const QString olderPath = olderDir.path() + "/readstr.db";
+        const QString olderContent = QString("<p>it") + QChar(0x92) + "s</p>";
+        const ParsedItem stored = item(QString(u"It’s here"), olderContent);
+        qint64 olderFeed = 0;
+        {
+            Store older;
+            QVERIFY2(older.open(olderPath), qPrintable(older.lastError()));
+            olderFeed = older.addFeed("https://a.example.com/feed", "A");
+            QCOMPARE(older.saveItems(olderFeed, {stored}), 1);
+            QVERIFY(older.setRead(articleIdOf(older, stored.guid.toUtf8().constData()), true));
+        }
+        QCOMPARE(rawExec(olderPath, "PRAGMA user_version = 18"), QString());
+        Store upgraded;
+        QVERIFY2(upgraded.open(olderPath), qPrintable(upgraded.lastError()));
+        const auto parsed = FeedParser::parse("<rss><channel><item><title>It’s here</title>"
+                                              "<description>&lt;p&gt;it&#146;s&lt;/p&gt;</description></item>"
+                                              "</channel></rss>",
+                                              QUrl("https://a.example.com/feed"));
+        QVERIFY(parsed && parsed->items.size() == 1);
+        QCOMPARE(upgraded.saveItems(olderFeed, parsed->items), 0);
+        QCOMPARE(rawCount(olderPath, QString("SELECT is_read FROM items WHERE guid = '%1' AND content = '<p>it’s</p>'")
+                                         .arg(parsed->items.at(0).guid)),
+                 1);
+        QCOMPARE(rawCount(olderPath, "SELECT COUNT(*) FROM items"), 1);
+    }
+
+    // An item's guid, Atom id, and link are read as an older readstr read
+    // them, with a reference from &#128; to &#159; in the feed's XML as the
+    // control character it names (percent-encoded in a link, and trimmed
+    // away at either end of a guid when it is &#133;), while the title
+    // around them reads as Windows-1252. A refetch finds each article under
+    // the key it always had, so nothing is added and the read flag stays.
+    // Two guids that differ only in writing ’ as "&#146;" or "&#8217;" stay
+    // two articles. The elements are told by their whole local name, in any
+    // namespace, a start tag ends at the first '>' outside its quoted
+    // attribute values, and an element ends at its own end tag outside a
+    // CDATA section, past the end tag of any child of its name, whose text
+    // the guid holds too. A name is read to its end through a character
+    // whose UTF-8 bytes include 0xA0 ("à" is C3 A0), which is no space.
+    void windows1252ReferencesLeaveItemKeysAsWritten()
+    {
+        const QString control(QChar(0x92));
+        const QByteArray rss =
+            "<rss xmlns:atom=\"http://www.w3.org/2005/Atom\"><channel>"
+            "<item><title>Don&#146;t</title><guid isPermaLink=\"false\">tag:a.example,2024:don&#146;t</guid></item>"
+            "<item><title>Don&#146;t</title><link>https://a.example/don&#146;t</link></item>"
+            "<item><title>Don&#146;t</title><guid isPermaLink=\"false\">tag:a.example,2024:wait&#133;</guid></item>"
+            "<item><title>Don&#146;t</title><atom:link title=\"a>b\" href=\"https://a.example/at&#146;om\"/>"
+            "<description>it&#146;s</description></item>"
+            "<item><title>Don&#146;t</title><guid><![CDATA[x</guid>]]>&#146;</guid><links>l</links>"
+            "<guidance>&#146;</guidance><description>it&#146;s</description></item>"
+            "<item><title>Don&#146;t</title><guid isPermaLink=\"false\">a<guid>b</guid>c&#146;d<guid/></guid>"
+            "<description>it&#146;s</description></item>"
+            "<item><title>Don&#146;t</title><rà:guid xmlns:rà=\"http://purl.org/rss/1.0/\">e&#146;f</rà:guid></item>"
+            "</channel></rss>";
+        const auto parsed = FeedParser::parse(rss, QUrl("https://a.example.com/feed"));
+        QVERIFY(parsed && parsed->items.size() == 7);
+        const QList<ParsedItem> &items = parsed->items;
+        QCOMPARE(items.at(0).guid, "tag:a.example,2024:don" + control + "t");
+        QCOMPARE(items.at(1).guid, QString("https://a.example/don%C2%92t"));
+        QCOMPARE(items.at(2).guid, QString("tag:a.example,2024:wait"));
+        QCOMPARE(items.at(3).guid, QString("https://a.example/at%C2%92om"));
+        QCOMPARE(items.at(4).guid, "x</guid>" + control);
+        QCOMPARE(items.at(5).guid, "abc" + control + "d");
+        QCOMPARE(items.at(6).guid, "e" + control + "f");
+        for (const ParsedItem &item : items)
+            QCOMPARE(item.title, QString(u"Don’t"));
+        QCOMPARE(items.at(3).summary, QString(u"it’s"));
+        QCOMPARE(items.at(4).summary, QString(u"it’s"));
+        QCOMPARE(items.at(5).summary, QString(u"it’s"));
+
+        const QByteArray atom = "<feed xmlns=\"http://www.w3.org/2005/Atom\"><entry><id>urn:a&#146;b</id>"
+                                "<link href=\"https://a.example/e&#146;\"/><title>it&#146;s</title></entry></feed>";
+        const auto entries = FeedParser::parse(atom, QUrl("https://a.example.com/feed"));
+        QVERIFY(entries && entries->items.size() == 1);
+        QCOMPARE(entries->items.at(0).guid, "urn:a" + control + "b");
+        QCOMPARE(entries->items.at(0).url, QString("https://a.example/e%C2%92"));
+        QCOMPARE(entries->items.at(0).title, QString(u"it’s"));
+
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        qint64 feed = 0;
+        {
+            Store store;
+            QVERIFY2(store.open(path), qPrintable(store.lastError()));
+            feed = store.addFeed("https://a.example.com/feed", "A");
+            QList<ParsedItem> stored;
+            for (const ParsedItem &item : items) {
+                ParsedItem older = item;
+                older.title = "Don t";
+                stored << older;
+            }
+            QCOMPARE(store.saveItems(feed, stored), 7);
+            for (const ParsedItem &item : items)
+                QVERIFY(store.setRead(articleIdOf(store, item.guid.toUtf8().constData()), true));
+        }
+        QCOMPARE(rawExec(path, "PRAGMA user_version = 18"), QString());
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        QCOMPARE(store.saveItems(feed, items), 0);
+        QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM items"), 7);
+        QCOMPARE(rawCount(path, QString::fromUtf8("SELECT COUNT(*) FROM items WHERE is_read = 1 AND title = 'Don’t'")),
+                 7);
+
+        const auto twins = FeedParser::parse("<rss><channel><item><title>A</title><guid>a&#146;b</guid></item>"
+                                             "<item><title>B</title><guid>a&#8217;b</guid></item></channel></rss>",
+                                             QUrl("https://a.example.com/feed"));
+        QVERIFY(twins && twins->items.size() == 2);
+        QVERIFY(twins->items.at(0).guid != twins->items.at(1).guid);
+        const qint64 other = store.addFeed("https://b.example.com/feed", "B");
+        QCOMPARE(store.saveItems(other, twins->items), 2);
+        QCOMPARE(store.saveItems(other, twins->items), 0);
+        QCOMPARE(rawCount(path, QString("SELECT COUNT(DISTINCT guid) FROM items WHERE feed_id = %1").arg(other)), 2);
+    }
+
+    // An item with no title is keyed by its content alone (finishItem()),
+    // and one older than migration 19 by the content as the older readstr
+    // read it. A refetch finds that row, as it does one titled "Untitled"
+    // by the feed, and the row keeps its read flag.
+    void windows1252RekeyFindsUntitledItems()
+    {
+        const auto parsed = FeedParser::parse("<rss><channel><item><description>it&#146;s</description></item>"
+                                              "<item><title>Untitled</title><description>so&#146;</description>"
+                                              "</item></channel></rss>",
+                                              QUrl("https://a.example.com/feed"));
+        QVERIFY(parsed && parsed->items.size() == 2);
+        const QList<ParsedItem> &items = parsed->items;
+        QCOMPARE(items.at(0).title, QString("Untitled"));
+        QCOMPARE(items.at(0).guid, FeedParser::fallbackGuid(QString(), QString(u"it’s")));
+        const QString control(QChar(0x92));
+        QList<ParsedItem> stored;
+        for (const auto &[title, content] :
+             {std::pair{QString(), "it" + control + "s"}, std::pair{QString("Untitled"), "so" + control}}) {
+            ParsedItem item;
+            item.guid = FeedParser::fallbackGuid(title, content);
+            item.title = "Untitled";
+            item.content = content;
+            stored << item;
+        }
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        qint64 feed = 0;
+        {
+            Store store;
+            QVERIFY2(store.open(path), qPrintable(store.lastError()));
+            feed = store.addFeed("https://a.example.com/feed", "A");
+            QCOMPARE(store.saveItems(feed, stored), 2);
+            for (const ParsedItem &item : stored)
+                QVERIFY(store.setRead(articleIdOf(store, item.guid.toUtf8().constData()), true));
+        }
+        QCOMPARE(rawExec(path, "PRAGMA user_version = 18"), QString());
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        QCOMPARE(store.saveItems(feed, items), 0);
+        QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM items"), 2);
+        for (const ParsedItem &item : items)
+            QCOMPARE(rawCount(path, QString("SELECT is_read FROM items WHERE guid = '%1'").arg(item.guid)), 1);
+    }
+
+    // A row given the key an item has now is marked read when the last
+    // synced reads list has that key, as the article would have been had it
+    // come under it, with no read time of this machine's and nothing to
+    // publish.
+    void windows1252RekeyAppliesReadsSyncedUnderTheNewKey()
+    {
+        const auto parsed = FeedParser::parse("<rss><channel><item><title>It&#146;s new</title>"
+                                              "<description>x</description></item></channel></rss>",
+                                              QUrl("https://a.example.com/feed"));
+        QVERIFY(parsed && parsed->items.size() == 1);
+        const QString guid = parsed->items.at(0).guid;
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        qint64 feed = 0;
+        {
+            Store store;
+            QVERIFY2(store.open(path), qPrintable(store.lastError()));
+            feed = store.addFeed("https://a.example.com/feed", "A");
+            QVERIFY(store.setSyncAccount(syncNpub(), syncPubkey(), {}));
+            QVERIFY(store.setPublishReads(syncPubkey(), true));
+            ParsedItem older;
+            older.guid = FeedParser::fallbackGuid("It s new", "x");
+            older.title = "It s new";
+            older.content = "x";
+            QCOMPARE(store.saveItems(feed, {older}), 1);
+        }
+        QCOMPARE(rawExec(path, "PRAGMA user_version = 18"), QString());
+        QCOMPARE(rawExec(path, QString("INSERT INTO sync_read (guid) VALUES ('%1')").arg(guid)), QString());
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        int marked = -1;
+        QCOMPARE(store.saveItems(feed, parsed->items, &marked), 0);
+        QCOMPARE(marked, 0);
+        QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM items"), 1);
+        QCOMPARE(rawCount(path, QString("SELECT is_read FROM items WHERE guid = '%1' AND read_at IS NULL").arg(guid)),
+                 1);
+        QVERIFY(store.syncAccount().publishReads);
+        QCOMPARE(store.syncAccount().publishPending & publishBit(Sync::readStatusKind), 0);
+        QCOMPARE(rawCount(path, "SELECT publish_pending FROM sync_account"), 0);
+    }
+
+    // Only a row stored before migration 19 can be under a key an older
+    // readstr made. One added since is the article it was added as, even
+    // when its key is such a guess for a new item ("It s fine" beside "It’s
+    // fine"), so it is left alone and the new item is added beside it.
+    void windows1252RekeyTakesOnlyRowsFromBeforeTheUpgrade()
+    {
+        const auto item = [](const QString &title) {
+            ParsedItem item;
+            item.guid = FeedParser::fallbackGuid(title, "x");
+            item.title = title;
+            item.content = "x";
+            return item;
+        };
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        qint64 feed = 0;
+        {
+            Store store;
+            QVERIFY2(store.open(path), qPrintable(store.lastError()));
+            feed = store.addFeed("https://a.example.com/feed", "A");
+            QCOMPARE(store.saveItems(feed, {item("It s old")}), 1);
+        }
+        QCOMPARE(rawExec(path, "PRAGMA user_version = 18"), QString());
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        QCOMPARE(store.saveItems(feed, {item("It s fine")}), 1);
+        const qint64 fine = articleIdOf(store, item("It s fine").guid.toUtf8().constData());
+        QVERIFY(store.setRead(fine, true));
+        QCOMPARE(store.saveItems(feed, {item(QString(u"It’s old")), item(QString(u"It’s fine"))}), 1);
+        QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM items"), 3);
+        QCOMPARE(rawCount(path, QString("SELECT is_read FROM items WHERE id = %1 AND guid = '%2' AND title = 'It s fine'")
+                                    .arg(fine)
+                                    .arg(item("It s fine").guid)),
+                 1);
+        QCOMPARE(rawCount(path, QString::fromUtf8("SELECT COUNT(*) FROM items WHERE title = 'It’s fine' AND is_read = 0"
+                                                  " AND guid = '%1'")
+                                    .arg(item(QString(u"It’s fine")).guid)),
+                 1);
+        QCOMPARE(rawCount(path, QString::fromUtf8("SELECT COUNT(*) FROM items WHERE title = 'It’s old' AND guid = '%1'")
+                                    .arg(item(QString(u"It’s old")).guid)),
+                 1);
+    }
+
+    // When more than one stored row has a key an older readstr may have
+    // given an item, nothing tells which is that article's: "It s here" may
+    // be an older article with ’ written as itself in its content, and the
+    // one keyed by the content as read with a control character is this
+    // article. Neither is taken, and the item is added beside them.
+    void windows1252RekeyTakesNoRowWhenTwoMatch()
+    {
+        const QString control(QChar(0x92));
+        ParsedItem archived;
+        archived.title = "It s here";
+        archived.content = QString(u"<p>it’s</p>");
+        archived.guid = FeedParser::fallbackGuid(archived.title, archived.content);
+        ParsedItem intended;
+        intended.title = QString(u"It’s here");
+        intended.content = "<p>it" + control + "s</p>";
+        intended.guid = FeedParser::fallbackGuid(intended.title, intended.content);
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        qint64 feed = 0, archivedId = 0, intendedId = 0;
+        {
+            Store store;
+            QVERIFY2(store.open(path), qPrintable(store.lastError()));
+            feed = store.addFeed("https://a.example.com/feed", "A");
+            QCOMPARE(store.saveItems(feed, {archived, intended}), 2);
+            archivedId = articleIdOf(store, archived.guid.toUtf8().constData());
+            intendedId = articleIdOf(store, intended.guid.toUtf8().constData());
+            QVERIFY(store.setRead(intendedId, true));
+        }
+        QCOMPARE(rawExec(path, "PRAGMA user_version = 18"), QString());
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        const auto parsed = FeedParser::parse("<rss><channel><item><title>It’s here</title>"
+                                              "<description>&lt;p&gt;it&#146;s&lt;/p&gt;</description></item>"
+                                              "</channel></rss>",
+                                              QUrl("https://a.example.com/feed"));
+        QVERIFY(parsed && parsed->items.size() == 1);
+        QCOMPARE(parsed->items.at(0).content, QString(u"<p>it’s</p>"));
+        QCOMPARE(store.saveItems(feed, parsed->items), 1);
+        QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM items"), 3);
+        const QString row = "SELECT is_read FROM items WHERE id = %1 AND guid = '%2'";
+        QCOMPARE(rawCount(path, row.arg(archivedId).arg(archived.guid)), 0);
+        QCOMPARE(rawCount(path, row.arg(intendedId).arg(intended.guid)), 1);
+        QCOMPARE(rawCount(path, QString("SELECT is_read FROM items WHERE id NOT IN (%1, %2) AND guid = '%3'")
+                                    .arg(archivedId)
+                                    .arg(intendedId)
+                                    .arg(parsed->items.at(0).guid)),
+                 0);
+    }
+
+    // Two items of one fetch can have the same older key: "Bulletin—" and
+    // "Bulletin…" were both read as "Bulletin". Nothing tells which of them
+    // the row under that key is, so neither takes it, whichever comes first:
+    // the row keeps its key and its star, and both are added beside it. Each
+    // alone in a fetch would take it.
+    void windows1252RekeyTakesNoRowTwoItemsClaim()
+    {
+        const auto item = [](const QString &title) {
+            ParsedItem item;
+            item.guid = FeedParser::fallbackGuid(title, "x");
+            item.title = title;
+            item.content = "x";
+            return item;
+        };
+        const ParsedItem older = item("Bulletin");
+        const ParsedItem dash = item(QString(u"Bulletin—")), ellipsis = item(QString(u"Bulletin…"));
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        qint64 feed = 0, starred = 0;
+        {
+            Store store;
+            QVERIFY2(store.open(path), qPrintable(store.lastError()));
+            feed = store.addFeed("https://a.example.com/feed", "A");
+            QCOMPARE(store.saveItems(feed, {older}), 1);
+            starred = articleIdOf(store, older.guid.toUtf8().constData());
+            QVERIFY(store.setStarred(starred, true));
+        }
+        QCOMPARE(rawExec(path, "PRAGMA user_version = 18"), QString());
+        const QString row = QString("SELECT COUNT(*) FROM items WHERE id = %1 AND guid = '%2' AND is_starred = 1");
+        for (const ParsedItem &alone : {dash, ellipsis}) {
+            QTemporaryDir copyDir;
+            const QString copy = copyDir.path() + "/readstr.db";
+            QVERIFY(QFile::copy(path, copy));
+            Store store;
+            QVERIFY2(store.open(copy), qPrintable(store.lastError()));
+            QCOMPARE(store.saveItems(feed, {alone}), 0);
+            QCOMPARE(rawCount(copy, row.arg(starred).arg(alone.guid)), 1);
+        }
+        for (const QList<ParsedItem> &fetch : {QList<ParsedItem>{dash, ellipsis}, QList<ParsedItem>{ellipsis, dash}}) {
+            QTemporaryDir copyDir;
+            const QString copy = copyDir.path() + "/readstr.db";
+            QVERIFY(QFile::copy(path, copy));
+            Store store;
+            QVERIFY2(store.open(copy), qPrintable(store.lastError()));
+            QCOMPARE(store.saveItems(feed, fetch), 2);
+            QCOMPARE(rawCount(copy, "SELECT COUNT(*) FROM items"), 3);
+            QCOMPARE(rawCount(copy, row.arg(starred).arg(older.guid)), 1);
+            for (const ParsedItem &added : fetch)
+                QCOMPARE(rawCount(copy, QString("SELECT COUNT(*) FROM items WHERE id != %1 AND guid = '%2'"
+                                                " AND is_starred = 0")
+                                            .arg(starred)
+                                            .arg(added.guid)),
+                         1);
+        }
+    }
+
+    // A row given a new key is not given another by a later fetch. The row
+    // an older readstr stored for "Bulletin" with a control character in
+    // its content takes the key "Bulletin" with ’ has now; when the feed
+    // later lists only "Bulletin—" with that content, one of its older keys
+    // ("Bulletin—" read as "Bulletin") is that new key, but the row stays
+    // with its article and its star, and "Bulletin—" is added beside it.
+    // So it does after its feed is removed and put back.
+    void windows1252RekeyGivesARowOneNewKey()
+    {
+        const auto item = [](const QString &title, const QString &content) {
+            ParsedItem item;
+            item.guid = FeedParser::fallbackGuid(title, content);
+            item.title = title;
+            item.content = content;
+            return item;
+        };
+        const ParsedItem older = item("Bulletin", "it" + QString(QChar(0x92)) + "s");
+        const ParsedItem bulletin = item("Bulletin", QString(u"it’s"));
+        const ParsedItem dash = item(QString(u"Bulletin—"), QString(u"it’s"));
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        qint64 feed = 0, starred = 0;
+        {
+            Store store;
+            QVERIFY2(store.open(path), qPrintable(store.lastError()));
+            feed = store.addFeed("https://a.example.com/feed", "A");
+            QCOMPARE(store.saveItems(feed, {older}), 1);
+            starred = articleIdOf(store, older.guid.toUtf8().constData());
+            QVERIFY(store.setStarred(starred, true));
+        }
+        QCOMPARE(rawExec(path, "PRAGMA user_version = 18"), QString());
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        const QString row = QString("SELECT COUNT(*) FROM items WHERE id = %1 AND guid = '%2' AND is_starred = 1");
+        QCOMPARE(store.saveItems(feed, {bulletin}), 0);
+        QCOMPARE(rawCount(path, row.arg(starred).arg(bulletin.guid)), 1);
+        FeedSnapshot snapshot;
+        QVERIFY(store.removeFeed(feed, &snapshot));
+        QVERIFY2(store.restoreFeed(snapshot), qPrintable(store.lastError()));
+        QCOMPARE(store.saveItems(feed, {dash}), 1);
+        QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM items"), 2);
+        QCOMPARE(rawCount(path, row.arg(starred).arg(bulletin.guid)), 1);
+        QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM items WHERE id != %1 AND guid = '%2' AND is_starred = 0")
+                                    .arg(starred)
+                                    .arg(dash.guid)),
+                 1);
+    }
+
+    // A row given a new key is not given another by migration 15's
+    // recovery either. The row an older readstr stored for "é&#146;s" as
+    // "é s" takes the key of "é’s"; when the feed later lists only a
+    // different article titled "&eacute;’s" with the same content, its
+    // title decoded ("é’s") has that key, but the row stays with its
+    // article, its title, and its star, and the other is added beside it.
+    // A row not given a new key is still found by its decoded key
+    // (storedTextMigrationRekeyedItemTakesItsLiteralKeyBack).
+    void windows1252RekeyedRowIsNotTakenByADecodedTitle()
+    {
+        const auto parse = [](const QByteArray &title) {
+            return FeedParser::parse("<rss><channel><item><title>" + title
+                                         + "</title><description>c</description></item></channel></rss>",
+                                     QUrl("https://a.example.com/feed"));
+        };
+        ParsedItem older;
+        older.title = "é s";
+        older.content = "c";
+        older.guid = FeedParser::fallbackGuid(older.title, older.content);
+        const QString rekeyedGuid = FeedParser::fallbackGuid(QString(u"é’s"), "c");
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        qint64 feed = 0, starred = 0;
+        {
+            Store store;
+            QVERIFY2(store.open(path), qPrintable(store.lastError()));
+            feed = store.addFeed("https://a.example.com/feed", "A");
+            QCOMPARE(store.saveItems(feed, {older}), 1);
+            starred = articleIdOf(store, older.guid.toUtf8().constData());
+            QVERIFY(store.setStarred(starred, true));
+        }
+        QCOMPARE(rawExec(path, "PRAGMA user_version = 18"), QString());
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        const QString row = QString::fromUtf8("SELECT COUNT(*) FROM items WHERE id = %1 AND guid = '%2'"
+                                              " AND title = 'é’s' AND is_starred = 1");
+        const auto first = parse("é&#146;s");
+        QVERIFY(first && first->items.size() == 1);
+        QCOMPARE(first->items.at(0).guid, rekeyedGuid);
+        QCOMPARE(store.saveItems(feed, first->items), 0);
+        QCOMPARE(rawCount(path, row.arg(starred).arg(rekeyedGuid)), 1);
+        const auto second = parse("&amp;amp;eacute;’s");
+        QVERIFY(second && second->items.size() == 1);
+        const ParsedItem &literal = second->items.at(0);
+        QCOMPARE(literal.title, QString(u"&eacute;’s"));
+        QCOMPARE(store.saveItems(feed, second->items), 1);
+        QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM items"), 2);
+        QCOMPARE(rawCount(path, row.arg(starred).arg(rekeyedGuid)), 1);
+        QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM items WHERE id != %1 AND guid = '%2' AND is_starred = 0")
+                                    .arg(starred)
+                                    .arg(literal.guid)),
+                 1);
     }
 
     // A row the migration keys by its decoded title keeps the reads synced
@@ -2075,7 +2714,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 18);
+        QCOMPARE(store.schemaVersion(), 19);
         QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM sync_read WHERE guid = '%1'").arg(newOne)), 1);
         QCOMPARE(rawCount(path, QString("SELECT is_read FROM items WHERE guid = '%1'").arg(newOne)), 0);
         QCOMPARE(rawCount(path, QString("SELECT is_read FROM items WHERE guid = '%1'").arg(newTwo)), 1);
@@ -2109,7 +2748,7 @@ private slots:
 
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 18);
+        QCOMPARE(store.schemaVersion(), 19);
         QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM items WHERE guid = '%1'").arg(newKey)), 2);
         QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM sync_read WHERE guid = '%1'").arg(newKey)), 1);
         QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM items WHERE is_read = 1"), 0);
@@ -3381,7 +4020,7 @@ private slots:
             for (int i = 0; i < 8; ++i)
                 threads << QThread::create([&failures, path] {
                     Store store;
-                    if (!store.open(path) || store.schemaVersion() != 18) {
+                    if (!store.open(path) || store.schemaVersion() != 19) {
                         qWarning("%s", qPrintable(store.lastError()));
                         ++failures;
                     }
@@ -3436,7 +4075,7 @@ private slots:
 
         Store writer;
         QVERIFY2(writer.open(path), qPrintable(writer.lastError()));
-        QCOMPARE(writer.schemaVersion(), 18);
+        QCOMPARE(writer.schemaVersion(), 19);
         QCOMPARE(writer.articles({0, false, false, 0}).size(), workers * perRound);
 
         // A reader in the middle of a transaction neither blocks a writer
@@ -3766,6 +4405,242 @@ private slots:
                  QString("Über © ÿ &amp;bogus; &amp;EACUTE;"));
         // A decoded character is text, never markup.
         QCOMPARE(Sanitizer::toRichText("&lt;b&gt;caf&eacute;&lt;/b&gt;", base), QString("&lt;b&gt;café&lt;/b&gt;"));
+    }
+
+    // Windows tools write their punctuation by its Windows-1252 byte,
+    // "don&#146;t" for "don’t", which as a code point is a control character
+    // the reader and the rules read as a space. A reference from &#128; to
+    // &#159; reads as HTML reads it, as Windows-1252, save the five bytes
+    // that leave undefined, which stay controls and part words as before. A
+    // control written as itself stays one, as in HTML.
+    void decodesWindows1252References()
+    {
+        QCOMPARE(FeedParser::decodeEntities("&#146;&#x92;&#150;&#151;&#133;&#128;&#X99;"),
+                 QString(u"’’–—…€™"));
+        const QList<std::pair<char32_t, char16_t>> table{
+            {0x80, 0x20AC}, {0x82, 0x201A}, {0x83, 0x0192}, {0x84, 0x201E}, {0x85, 0x2026}, {0x86, 0x2020},
+            {0x87, 0x2021}, {0x88, 0x02C6}, {0x89, 0x2030}, {0x8A, 0x0160}, {0x8B, 0x2039}, {0x8C, 0x0152},
+            {0x8E, 0x017D}, {0x91, 0x2018}, {0x92, 0x2019}, {0x93, 0x201C}, {0x94, 0x201D}, {0x95, 0x2022},
+            {0x96, 0x2013}, {0x97, 0x2014}, {0x98, 0x02DC}, {0x99, 0x2122}, {0x9A, 0x0161}, {0x9B, 0x203A},
+            {0x9C, 0x0153}, {0x9E, 0x017E}, {0x9F, 0x0178}};
+        for (char32_t code = 0x7F; code <= 0xA0; ++code) {
+            const auto mapped = std::find_if(table.cbegin(), table.cend(),
+                                             [code](const auto &entry) { return entry.first == code; });
+            const QString expected =
+                mapped == table.cend() ? QString::fromUcs4(&code, 1) : QString(QChar(mapped->second));
+            QCOMPARE(FeedParser::decodeEntities(QStringLiteral("&#%1;").arg(uint(code))), expected);
+            QCOMPARE(FeedParser::decodeEntities(QStringLiteral("&#x%1;").arg(uint(code), 0, 16)), expected);
+        }
+        for (const char *undefined : {"&#129;", "&#141;", "&#143;", "&#144;", "&#157;"}) {
+            const QString html = QString("<p>cry") + undefined + "pto</p>";
+            QCOMPARE(FeedParser::plainText(html), QString("cry pto"));
+            QCOMPARE(Sanitizer::toRichText(html, QUrl()), QString("<p>cry pto</p>"));
+        }
+        const QString literal = QString("don") + QChar(0x92) + "t";
+        QCOMPARE(FeedParser::decodeEntities(literal), literal);
+        QCOMPARE(FeedParser::plainText(literal), QString("don t"));
+
+        // The reader shows what the rules and the search read.
+        const QString html = "<p>don&#146;t &#x93;c&#156;ur&#148;</p>";
+        const QString sanitized = Sanitizer::toRichText(html, QUrl());
+        QCOMPARE(sanitized, QString(u"<p>don’t “cœur”</p>"));
+        QTextDocument document;
+        document.setHtml(sanitized);
+        QCOMPARE(document.toPlainText(), QString(u"don’t “cœur”"));
+        QCOMPARE(FeedParser::plainText(html), document.toPlainText());
+        QCOMPARE(Sanitizer::toRichText("<img src=\"/i.png\" alt=\"don&#146;t\">", QUrl("https://a.example/")),
+                 QString(u"<a href=\"https://a.example/i.png\">[image: don’t]</a>"));
+        using KeywordFilter::Target;
+        const KeywordFilter::Rules rules({filterRule(QString(u"don’t"), Target::Content),
+                                          filterRule("cœur", Target::Content, KeywordFilter::Type::Word)});
+        QCOMPARE(rules.evaluate("Notes", FeedParser::plainText(html), {}).flags(), 1);
+        QVERIFY(!KeywordFilter::Rules({filterRule("don t", Target::Content)})
+                     .evaluate("Notes", FeedParser::plainText(html), {})
+                     .hidden);
+
+        // Qt's Markdown reader reads them as Windows-1252 too, so a Nostr
+        // article shows the words its index, decoded as HTML is, holds.
+        const QString markdown = "don&#146;t c&#x9C;ur a&#129;b";
+        QCOMPARE(Markdown::plainText(markdown), QString(u"don’t cœur a b"));
+        QCOMPARE(FeedParser::cleanText(FeedParser::decodeEntities(markdown)), Markdown::plainText(markdown));
+
+        // What a readstr before then read them as, for its migration.
+        QCOMPARE(FeedParser::decodeC1References("a&#146;b&#x9d;c&amp;#146;&#8217;&#160;&rsquo;"),
+                 QString("a") + QChar(0x92) + "b" + QChar(0x9D) + "c&amp;#146;&#8217;&#160;&rsquo;");
+    }
+
+    // A Windows-authored feed writes the reference in its XML as well as in
+    // escaped HTML, and both read as Windows-1252: in a title, an author, a
+    // summary, the content, and the feed's own title. Inside a CDATA section
+    // it is no XML reference, so it is kept as written, which the reader and
+    // the summary decode as HTML, and a plain-text Atom title shows. A C1
+    // control the document holds as itself still reads as a space.
+    void readsWindows1252ReferencesInFeedXml()
+    {
+        const QByteArray rss = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><rss><channel><title>Bob&#146;s</title>"
+                               "<item><guid>html</guid><title>don&amp;#146;t</title>"
+                               "<description>&lt;p&gt;it&amp;#146;s&lt;/p&gt;</description></item>"
+                               "<item><guid>xml</guid><title>don&#146;t &#x97; &#129;x</title>"
+                               "<author>O&#146;Neil</author>"
+                               "<description>&lt;p&gt;it&#146;s&lt;/p&gt;<!-- &#146; --></description></item>"
+                               "<item><guid>cdata</guid><title><![CDATA[don&#146;t]]></title>"
+                               "<description><![CDATA[<p>it&#146;s</p>]]></description></item>"
+                               "<item><guid>literal</guid><title>a\xC2\x92" "b</title><description>c&#0000146;d"
+                               "</description></item></channel></rss>";
+        QString error;
+        const auto feed = FeedParser::parse(rss, QUrl("https://a.example/"), &error);
+        QVERIFY2(feed && feed->items.size() == 4, qPrintable(error));
+        QCOMPARE(feed->title, QString(u"Bob’s"));
+        const QList<ParsedItem> &items = feed->items;
+        QCOMPARE(items.at(0).title, QString(u"don’t"));
+        QCOMPARE(items.at(0).summary, QString(u"it’s"));
+        QCOMPARE(items.at(0).content, QString("<p>it&#146;s</p>"));
+        QCOMPARE(items.at(1).title, QString(u"don’t — x"));
+        QCOMPARE(items.at(1).author, QString(u"O’Neil"));
+        QCOMPARE(items.at(1).summary, QString(u"it’s"));
+        QCOMPARE(items.at(1).content, QString(u"<p>it’s</p>"));
+        QCOMPARE(items.at(2).title, QString(u"don’t"));
+        QCOMPARE(items.at(2).summary, QString(u"it’s"));
+        QCOMPARE(items.at(2).content, QString("<p>it&#146;s</p>"));
+        QCOMPARE(items.at(3).title, QString("a b"));
+        QCOMPARE(items.at(3).summary, QString(u"c’d"));
+        for (const ParsedItem &item : items.mid(0, 3))
+            QCOMPARE(Sanitizer::toRichText(item.content, QUrl()), QString(u"<p>it’s</p>"));
+
+        const QByteArray atom = "<feed xmlns=\"http://www.w3.org/2005/Atom\"><entry><id>1</id>"
+                                "<title type=\"text\"><![CDATA[a&#146;b]]></title><author><name>O&#x92;Neil</name>"
+                                "</author><content type=\"xhtml\"><div xmlns=\"http://www.w3.org/1999/xhtml\">"
+                                "it&#146;s</div></content></entry></feed>";
+        const auto entries = FeedParser::parse(atom, QUrl("https://a.example/"), &error);
+        QVERIFY2(entries && entries->items.size() == 1, qPrintable(error));
+        QCOMPARE(entries->items.at(0).title, QString("a&#146;b"));
+        QCOMPARE(entries->items.at(0).author, QString(u"O’Neil"));
+        QCOMPARE(entries->items.at(0).summary, QString(u"it’s"));
+
+        // The search and the rules find the article by what the reader shows.
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        const qint64 id = store.addFeed("https://a.example/feed", "A");
+        QCOMPARE(store.saveItems(id, items), 4);
+        QCOMPARE(searchTitles(store, QString(u"O’Neil")), QStringList{QString(u"don’t — x")});
+        QCOMPARE(searchTitles(store, QString(u"it’s")).size(), 3);
+        // Found by the content alone, with the description saying nothing
+        // of it.
+        const auto encoded = FeedParser::parse(
+            "<rss xmlns:content=\"http://purl.org/rss/1.0/modules/content/\"><channel><item><guid>body</guid>"
+            "<title>Body only</title><description>Nothing here</description>"
+            "<content:encoded>&lt;p&gt;Mon c&amp;#156;ur&lt;/p&gt;</content:encoded></item></channel></rss>",
+            QUrl("https://a.example/"), &error);
+        QVERIFY2(encoded && encoded->items.size() == 1, qPrintable(error));
+        QCOMPARE(encoded->items.at(0).summary, QString("Nothing here"));
+        QCOMPARE(store.saveItems(id, encoded->items), 1);
+        QCOMPARE(searchTitles(store, QString(u"cœur")), QStringList{"Body only"});
+        QVERIFY(store.setFilterRules({filterRule(QString(u"don’t"), KeywordFilter::Target::Title)}));
+        QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM items WHERE filter_flags = 1 AND guid <> 'literal'"), 3);
+        QCOMPARE(rawCount(path, "SELECT filter_flags FROM items WHERE guid = 'literal'"), 0);
+    }
+
+    // The references are rewritten on the document's bytes, which only hold
+    // them as XML would read them outside markup that holds none, and in an
+    // encoding that writes them in ASCII. A processing instruction's data is
+    // passed over like a comment's, so a "<!--" there opens nothing; a
+    // stateful encoding's two-byte characters, which may read "&#145;" in
+    // bytes, are left alone, as is a document in an encoding not known to
+    // be one that writes references in ASCII.
+    void readsWindows1252ReferencesOnlyWhereXmlDoes()
+    {
+        const auto feed = [](const QByteArray &declaration, const QByteArray &title, const QByteArray &tail = {}) {
+            return declaration + "<rss version=\"2.0\"><channel><title>T</title><item><title>" + title
+                   + "</title><guid>g</guid></item></channel></rss>" + tail;
+        };
+        const auto title = [](const QByteArray &data) {
+            QString error;
+            const auto parsed = FeedParser::parse(data, QUrl("https://a.example/"), &error);
+            return parsed && parsed->items.size() == 1 ? parsed->items.at(0).title : "refused: " + error;
+        };
+        QCOMPARE(title("<?xml version=\"1.0\"?><?x <!--?>" + feed("", "don&#146;t", "<!-- c -->")), QString(u"don’t"));
+        QCOMPARE(title("<?x <![CDATA[?>" + feed("", "don&#146;t", "<?y ]]>?>")), QString(u"don’t"));
+        QCOMPARE(title("<?xml-stylesheet href=\"a&#146;.xsl\"?>" + feed("", "don&#146;t")), QString(u"don’t"));
+
+        // ISO-2022-JP and HZ-GB-2312 write these characters with the bytes
+        // of "&#145;" and "&#146;", which a rewritten reference would make
+        // a document Qt refuses as wrongly encoded.
+        QCOMPARE(title(feed("<?xml version=\"1.0\" encoding=\"ISO-2022-JP\"?>", "\x1B$B%&#145;0\x1B(B")),
+                 QString(u"ウ１患三"));
+        QCOMPARE(title(feed("<?xml version='1.0' encoding = 'hz-gb-2312'?>", "~{&#146;~}")),
+                 QString(u"Γ贝痘"));
+        // Names are compared whole, in any case, and with an underscore read
+        // as a hyphen.
+        QCOMPARE(title(feed("<?xml version=\"1.0\" encoding=\"EUC_JP\"?>", "a&#146;b")), QString(u"a’b"));
+        QCOMPARE(title(feed("<?xml version=\"1.0\" encoding=\"ISO_8859-1\"?>", "a&#146;b")), QString(u"a’b"));
+        QCOMPARE(title(feed("<?xml version=\"1.0\" encoding=\"Shift_JIS\"?>", "a&#146;b")), QString(u"a’b"));
+        QCOMPARE(title(feed("<?xml version=\"1.0\" encoding=\"GB2312\"?>", "a&#146;b")), QString(u"a’b"));
+        QCOMPARE(title(feed("\xEF\xBB\xBF<?xml version=\"1.0\" encoding=\"utf-8\"?>", "a&#146;b")), QString(u"a’b"));
+        QCOMPARE(title(feed("<?xml version=\"1.0\" standalone=\"yes\"?>", "a&#146;b")), QString(u"a’b"));
+
+        // Windows-1252 reads its own byte 0x92 as ’; only the reference was
+        // a control character, and both now read alike.
+        QCOMPARE(title(feed("<?xml version=\"1.0\" encoding=\"windows-1252\"?>", "don\x92t &#146;")),
+                 QString(u"don’t ’"));
+
+        // Markup left open, a reference cut off by the end of the document,
+        // and XML's lowercase-only hexadecimal reference are refused as
+        // before, whatever the rewriting saw in them.
+        for (const QByteArray &broken :
+             {feed("", "a&#146;b", "<!-- &#146;"), feed("", "a&#146;b<![CDATA[&#146;"), feed("", "x", "&#146;"),
+              feed("", "x", "&#146"), feed("", "x", "&#14"), feed("", "a&#X92;b")})
+            QVERIFY2(title(broken).startsWith("refused: "), broken.constData());
+    }
+
+    // A link resolved against xml:base can be an item's key, so an xml:base
+    // value is read as an older readstr read it, with "&#146;" as the control
+    // character it names, on any element. The element's other attributes,
+    // and the text inside it, still read as Windows-1252. An attribute name
+    // holding "à", whose UTF-8 bytes C3 A0 include no space, is read whole.
+    void windows1252ReferencesLeaveXmlBaseAsWritten()
+    {
+        const auto parsed = FeedParser::parse(
+            "<rss><channel xml:base=\"https://a.example/d&#146;/\">"
+            "<item><title>it&#146;s</title><link>p</link></item>"
+            "<item a='&#146;' xml:base = 'e&#146;/' b=\"&#146;\"><title>it&#146;s</title><link>q</link></item>"
+            "<item aàb=\"x\" xml:base=\"https://b.example/d&#146;/\"><title>it&#146;s</title><link>r</link></item>"
+            "</channel></rss>",
+            QUrl("https://a.example/feed"));
+        QVERIFY(parsed && parsed->items.size() == 3);
+        QCOMPARE(parsed->items.at(0).guid, QString("https://a.example/d%C2%92/p"));
+        QCOMPARE(parsed->items.at(1).guid, QString("https://a.example/d%C2%92/e%C2%92/q"));
+        QCOMPARE(parsed->items.at(2).guid, QString("https://b.example/d%C2%92/r"));
+        for (const ParsedItem &item : parsed->items)
+            QCOMPARE(item.title, QString(u"it’s"));
+
+        const auto atom = FeedParser::parse("<feed xmlns=\"http://www.w3.org/2005/Atom\">"
+                                            "<entry xml:base=\"https://a.example/&#146;/\"><title>t</title>"
+                                            "<link href=\"x\"/></entry></feed>",
+                                            QUrl("https://a.example/feed"));
+        QVERIFY(atom && atom->items.size() == 1);
+        QCOMPARE(atom->items.at(0).url, QString("https://a.example/%C2%92/x"));
+    }
+
+    // Each tag is read once: a name stops at the next '<', so a run of them
+    // before a reference is not scanned again from each one.
+    void windows1252ReferencesStayFastOnHostileMarkup()
+    {
+        const QList<QByteArray> hostile{
+            QByteArray(4 << 20, '<') + "&#146;",
+            "<rss>" + QByteArray("<a xml:base='").repeated(300000) + "&#146;",
+            "<rss>" + QByteArray("<a b=\"&#146;\" ").repeated(300000),
+            "<rss><guid>" + QByteArray("</guid").repeated(500000) + "&#146;",
+            "<rss>" + QByteArray("<link").repeated(500000) + "&#146;",
+            "<rss><guid>" + QByteArray("<guid>").repeated(500000) + "&#146;",
+            "<rss><guid>" + QByteArray("<guid a='>'/></guid ").repeated(300000) + "&#146;",
+        };
+        QElapsedTimer timer;
+        timer.start();
+        for (const QByteArray &data : hostile)
+            QVERIFY(!FeedParser::parse(data, QUrl("https://a.example/")));
+        QVERIFY2(timer.elapsed() < 2000, qPrintable(QString("took %1 ms").arg(timer.elapsed())));
     }
 
     void convertsHtmlToPlainText()
@@ -9503,7 +10378,7 @@ private slots:
             QCOMPARE(rawExec(path, statement), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 18);
+        QCOMPARE(store.schemaVersion(), 19);
         QVERIFY(store.filterRules() && store.filterRules()->isEmpty());
         // No rules hide anything, so there is no pass to make.
         bool ran = true;
@@ -9524,7 +10399,7 @@ private slots:
             QCOMPARE(rawExec(path, statement), QString());
         Store again;
         QVERIFY2(again.open(path), qPrintable(again.lastError()));
-        QCOMPARE(again.schemaVersion(), 18);
+        QCOMPARE(again.schemaVersion(), 19);
         QCOMPARE(rawCount(path, "SELECT saves FROM filter_state WHERE applied IS NOT NULL"), 0);
         QVERIFY(again.applyFilterRules({}, &ran));
         QVERIFY(!ran);
@@ -15060,7 +15935,7 @@ private slots:
             QCOMPARE(rawExec(path, statement), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 18);
+        QCOMPARE(store.schemaVersion(), 19);
         QList<Feed> feeds = store.feeds();
         QCOMPARE(feeds.size(), 1);
         const qint64 id = feeds.first().id;
@@ -17520,7 +18395,9 @@ private slots:
     // shows as a space already (the tab, the line breaks, and NEL) stay as
     // they are, a NUL is still U+FFFD, and the interlinear annotation
     // characters, which are no controls, stay. Either way the reader's text
-    // is the text the rules read.
+    // is the text the rules read. A reference from &#x80; to &#x9F; reads as
+    // Windows-1252 where it defines the byte, so the control is written as
+    // itself there; decodesWindows1252References has the references.
     void sanitizerShowsControlsAsSpaces()
     {
         const QUrl base("https://blog.example.com/");
@@ -17535,7 +18412,9 @@ private slots:
             const QByteArray name = QByteArray::number(uint(code), 16);
             const bool control = QChar::category(code) == QChar::Other_Control || code == 0xFFFE;
             const bool kept = !control || QChar::isSpace(code);
-            const QString html = QStringLiteral("<p>cry&#x%1;pto</p>").arg(uint(code), 0, 16);
+            const bool referenced = FeedParser::windows1252Reference(code) == code;
+            const QString html = referenced ? QStringLiteral("<p>cry&#x%1;pto</p>").arg(uint(code), 0, 16)
+                                            : "<p>cry" + character + "pto</p>";
             const QString sanitized = Sanitizer::toRichText(html, base);
             QCOMPARE(sanitized, "<p>cry" + (kept ? character : QString(" ")) + "pto</p>");
             QCOMPARE(Sanitizer::toRichText("<p>cry" + character + "pto</p>", base), sanitized);
@@ -17564,7 +18443,7 @@ private slots:
         const QList<std::pair<QString, QString>> splits{
             {"&#13;", "\n"},      {"\r", "\n"},        {"\r\n", "\n"},     {"&#13;&#10;", "\n"},
             {"&#12;", " "},       {"\f", " "},          {"&#11;", " "},       {"\v", " "},
-            {"&#x85;", " "},      {QString(QChar(0x85)), " "}, {"\t", "\t"}, {"\n", "\n"}};
+            {"&#x81;", " "},      {QString(QChar(0x85)), " "}, {"\t", "\t"}, {"\n", "\n"}};
         for (const auto &[between, shown] : splits) {
             const QString html = "<pre>cry" + between + "pto</pre>";
             const QString sanitized = Sanitizer::toRichText(html, base);
@@ -17618,7 +18497,7 @@ private slots:
     }
 
     // A feed that splits a word with a control character, as "cry&#1;pto"
-    // or "cry&#x85;pto", has the reader show two words, and the rules, the
+    // or "cry&#x81;pto", has the reader show two words, and the rules, the
     // search, and saved views read two words too, in the title and in the
     // text alike: a rule for "crypto" passes the article by, as does the
     // search for it and a view's word, while a rule for the halves, or for
@@ -17637,7 +18516,7 @@ private slots:
         // reader shows them.
         const QList<std::tuple<QByteArray, QByteArray, QString>> splits{
             {"&amp;#1;", "1", QString("cry pto")},
-            {"&amp;#x85;", "85", QString("cry pto")},
+            {"&amp;#x81;", "81", QString("cry pto")},
             {"&amp;#xFFF9;", "fff9", QString(u"cry\uFFF9pto")}};
         QByteArray xml = "<rss><channel>";
         for (const auto &[reference, name, shown] : splits)
@@ -17695,7 +18574,7 @@ private slots:
         filter.includeWords = {"crypto"};
         QCOMPARE(titles(filter), QStringList{"Whole"});
         filter.includeWords = {"cry pto"};
-        QCOMPARE(titles(filter), (QStringList{"Text 1", "Text 85", "cry pto 1", "cry pto 85"}));
+        QCOMPARE(titles(filter), (QStringList{"Text 1", "Text 81", "cry pto 1", "cry pto 81"}));
         filter = {};
         filter.excludeWords = {"crypto"};
         QCOMPARE(titles(filter), all);
@@ -20494,7 +21373,7 @@ private slots:
         }
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 18);
+        QCOMPARE(store.schemaVersion(), 19);
         QCOMPARE(store.articles({}).first().title, QString("Old"));
         QVERIFY(store.articles({}).first().starred);
         const SyncAccount none = store.syncAccount();
@@ -21919,7 +22798,7 @@ private slots:
         }
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 18);
+        QCOMPARE(store.schemaVersion(), 19);
         QList<Article> articles = store.articles({});
         QCOMPARE(articles.size(), 1);
         QCOMPARE(articles.first().title, QString("Old"));
@@ -21982,7 +22861,7 @@ private slots:
         }
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 18);
+        QCOMPARE(store.schemaVersion(), 19);
         const QList<Feed> feeds = store.feeds();
         QCOMPARE(feeds.size(), 2);
         for (const Feed &feed : feeds) {
@@ -22292,7 +23171,7 @@ private slots:
         {
             Store store;
             QVERIFY2(store.open(path), qPrintable(store.lastError()));
-            QCOMPARE(store.schemaVersion(), 18);
+            QCOMPARE(store.schemaVersion(), 19);
             const QList<Feed> feeds = store.feeds();
             QCOMPARE(feeds.size(), 1);
             QCOMPARE(feeds.first().title, QString("Ada"));
@@ -27811,7 +28690,7 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         {
             Store store;
             QVERIFY2(store.open(path), qPrintable(store.lastError()));
-            QCOMPARE(store.schemaVersion(), 18);
+            QCOMPARE(store.schemaVersion(), 19);
             QVERIFY(store.setSyncAccount(syncNpub(), syncPubkey(), {}));
             QCOMPARE(store.feed(a)->tags, QStringList{"pulled"});
             QCOMPARE(store.syncAccount().publishPending & subscriptionsEditedBit, 0);
@@ -27870,7 +28749,7 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
             QCOMPARE(rawExec(path, statement), QString());
         Store store;
         QVERIFY2(store.open(path), qPrintable(store.lastError()));
-        QCOMPARE(store.schemaVersion(), 18);
+        QCOMPARE(store.schemaVersion(), 19);
         const auto generation = [](const QString &db) {
             return rawCount(db, "SELECT generation FROM subscriptions_owner WHERE id = 1");
         };

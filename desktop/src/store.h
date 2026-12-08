@@ -736,10 +736,15 @@ private:
     // Migration 15's work: decodes the Latin-1 entities that an older
     // readstr left as written in stored titles, summaries, and authors.
     bool decodeStoredLatin1Entities();
+    // Migration 19's work: makes again from its content each stored summary
+    // that was made from the content while references from &#128; to &#159;
+    // read as control characters, now that they read as Windows-1252.
+    bool redecodeWindows1252Summaries();
     // Migration 18's work: works out again the filter flags of every article
     // now that the rules read text in KeywordFilter::matchingForm(), in NFKC
     // and without its invisible characters, and writes those that differ
-    // from what is stored. Only filter_flags is written.
+    // from what is stored. Only filter_flags is written. Migration 19 has it
+    // done again, as the rules read references from &#128; to &#159; anew.
     bool refilterEveryItem();
     // The rules as saved, compiled once for as long as they stay the same.
     const KeywordFilter::Rules *compiledFilterRules();
