@@ -2115,7 +2115,12 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
     StoreQuery exists(m_db), upsert(m_db), version(m_db), replace(m_db), index(m_db), synced(m_db), rekey(m_db),
         rekeyedRead(m_db), legacy(m_db), rekeyed(m_db);
     synced.prepare(QStringLiteral("SELECT 1 FROM sync_read WHERE guid = ?"));
-    rekey.prepare(QStringLiteral("UPDATE items SET guid = ? WHERE feed_id = ? AND guid = ?"));
+    // A row listed in windows1252_rekeyed already has the key of the text
+    // it holds now, so it is not given another. Otherwise an item titled
+    // "&eacute;’s", decoded as migration 15 keyed it, would take the row
+    // "é&#146;s" gave the key of "é’s", and the update would write over it.
+    rekey.prepare(QStringLiteral("UPDATE items SET guid = ? WHERE feed_id = ? AND guid = ?"
+                                 " AND id NOT IN (SELECT id FROM windows1252_rekeyed)"));
     // Read on another device under the key a row is given, as the insert
     // below would have marked it had the article come under that key. Only
     // from unread to read, with no read time of this machine's and no

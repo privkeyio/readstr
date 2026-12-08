@@ -2625,6 +2625,60 @@ private slots:
                  1);
     }
 
+    // A row given a new key is not given another by migration 15's
+    // recovery either. The row an older readstr stored for "é&#146;s" as
+    // "é s" takes the key of "é’s"; when the feed later lists only a
+    // different article titled "&eacute;’s" with the same content, its
+    // title decoded ("é’s") has that key, but the row stays with its
+    // article, its title, and its star, and the other is added beside it.
+    // A row not given a new key is still found by its decoded key
+    // (storedTextMigrationRekeyedItemTakesItsLiteralKeyBack).
+    void windows1252RekeyedRowIsNotTakenByADecodedTitle()
+    {
+        const auto parse = [](const QByteArray &title) {
+            return FeedParser::parse("<rss><channel><item><title>" + title
+                                         + "</title><description>c</description></item></channel></rss>",
+                                     QUrl("https://a.example.com/feed"));
+        };
+        ParsedItem older;
+        older.title = "é s";
+        older.content = "c";
+        older.guid = FeedParser::fallbackGuid(older.title, older.content);
+        const QString rekeyedGuid = FeedParser::fallbackGuid(QString(u"é’s"), "c");
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        qint64 feed = 0, starred = 0;
+        {
+            Store store;
+            QVERIFY2(store.open(path), qPrintable(store.lastError()));
+            feed = store.addFeed("https://a.example.com/feed", "A");
+            QCOMPARE(store.saveItems(feed, {older}), 1);
+            starred = articleIdOf(store, older.guid.toUtf8().constData());
+            QVERIFY(store.setStarred(starred, true));
+        }
+        QCOMPARE(rawExec(path, "PRAGMA user_version = 18"), QString());
+        Store store;
+        QVERIFY2(store.open(path), qPrintable(store.lastError()));
+        const QString row = QString::fromUtf8("SELECT COUNT(*) FROM items WHERE id = %1 AND guid = '%2'"
+                                              " AND title = 'é’s' AND is_starred = 1");
+        const auto first = parse("é&#146;s");
+        QVERIFY(first && first->items.size() == 1);
+        QCOMPARE(first->items.at(0).guid, rekeyedGuid);
+        QCOMPARE(store.saveItems(feed, first->items), 0);
+        QCOMPARE(rawCount(path, row.arg(starred).arg(rekeyedGuid)), 1);
+        const auto second = parse("&amp;amp;eacute;’s");
+        QVERIFY(second && second->items.size() == 1);
+        const ParsedItem &literal = second->items.at(0);
+        QCOMPARE(literal.title, QString(u"&eacute;’s"));
+        QCOMPARE(store.saveItems(feed, second->items), 1);
+        QCOMPARE(rawCount(path, "SELECT COUNT(*) FROM items"), 2);
+        QCOMPARE(rawCount(path, row.arg(starred).arg(rekeyedGuid)), 1);
+        QCOMPARE(rawCount(path, QString("SELECT COUNT(*) FROM items WHERE id != %1 AND guid = '%2' AND is_starred = 0")
+                                    .arg(starred)
+                                    .arg(literal.guid)),
+                 1);
+    }
+
     // A row the migration keys by its decoded title keeps the reads synced
     // under either key: one the last pulled list has under its old key is
     // remembered under the new one too, without marking the row read here,
