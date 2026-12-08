@@ -644,6 +644,10 @@ public:
     // markReadByFilter(), and markRead() for a filter with words once a
     // batch is read and worked out, before it is written, on their thread.
     static inline std::function<void()> filterWriteHook;
+    // Only in the test build: called by markRead() for a filter with words
+    // once it has read the view's tags, before it looks for the articles in
+    // the view, on its thread.
+    static inline std::function<void()> wordsScopeHook;
     // Only in the test build: called by articles() for each article it
     // reads to look for a filter's words in.
     static inline std::function<void()> wordsReadHook;

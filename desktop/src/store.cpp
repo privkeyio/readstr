@@ -2939,31 +2939,21 @@ int Store::markRead(const ArticleFilter &filter, qint64 upToId, QList<ReadChange
 int Store::markReadByWords(const ArticleFilter &filter, qint64 upToId,
                            const std::function<QString(QVariantList &)> &where, qint64 now,
                            QList<ReadChange> *changes, qsizetype maxChanges, bool *overflow) {
-    // The articles to look at, with no transaction open, as
-    // markReadByFilter() reads, so other connections write meanwhile; only
-    // those a capped list read, when it was capped.
-    QList<qint64> candidates;
-    QVariantList values;
-    QString scope = where(values);
+    // The view's tags, the articles to look at and which of them hold the
+    // words, all from one snapshot of the library, so the articles are
+    // looked for as the tags were read: another connection may give a feed
+    // of the view another spelling of a tag with the same NFC meanwhile,
+    // which the tags read would miss. Under WAL a read transaction keeps no
+    // writer waiting, so other connections write meanwhile; only those a
+    // capped list read, when it was capped.
     {
-        const QSet<qint64> scanned(filter.scannedIds.cbegin(), filter.scannedIds.cend());
         StoreQuery query(m_db);
-        query.setForwardOnly(true);
-        query.prepare(QStringLiteral("SELECT i.id FROM items AS i") + scope);
-        query.addBindValue(upToId);
-        for (const QVariant &value : std::as_const(values))
-            query.addBindValue(value);
-        if (!query.exec())
-            return fail(query.lastError().text()), -1;
-        // The open article is looked up apart from the capped scan, so it is
-        // never in `scanned`, though the list shows it when it holds the words.
-        while (query.next())
-            if (const qint64 id = query.value(0).toLongLong();
-                scanned.isEmpty() || scanned.contains(id) || (filter.alsoId && id == filter.alsoId))
-                candidates << id;
-        if (query.lastError().isValid())
+        if (!query.exec(QStringLiteral("BEGIN")))
             return fail(query.lastError().text()), -1;
     }
+    QList<qint64> candidates;
+    QVariantList values;
+    QString scope;
     // Each article as it is now, which the words are looked for in as
     // articles() looks for them, still held to all the view's other rules.
     StoreQuery text(m_db);
@@ -2973,7 +2963,6 @@ int Store::markReadByWords(const ArticleFilter &filter, qint64 upToId,
                                     " FROM items AS i")
                      + scope + QStringLiteral(" AND i.id = ?"));
     };
-    prepare();
     // Whether the article `id` is still in the view and holds the words.
     const auto holds = [&](qint64 id, std::optional<qint64> *readAt) {
         text.addBindValue(upToId);
@@ -2996,13 +2985,58 @@ int Store::markReadByWords(const ArticleFilter &filter, qint64 upToId,
         return std::optional<bool>{matchesWords(filter, article)};
     };
     QList<qint64> ids;
-    for (const qint64 id : std::as_const(candidates)) {
-        const std::optional<bool> match = holds(id, nullptr);
-        if (!match)
-            return fail(text.lastError().text()), -1;
-        if (*match)
-            ids << id;
+    const auto scan = [&] {
+        scope = where(values);
+#ifdef READSTR_TESTS
+        if (wordsScopeHook)
+            wordsScopeHook();
+#endif
+        {
+            const QSet<qint64> scanned(filter.scannedIds.cbegin(), filter.scannedIds.cend());
+            StoreQuery query(m_db);
+            query.setForwardOnly(true);
+            query.prepare(QStringLiteral("SELECT i.id FROM items AS i") + scope);
+            query.addBindValue(upToId);
+            for (const QVariant &value : std::as_const(values))
+                query.addBindValue(value);
+            if (!query.exec())
+                return fail(query.lastError().text());
+            // The open article is looked up apart from the capped scan, so it
+            // is never in `scanned`, though the list shows it when it holds
+            // the words.
+            while (query.next())
+                if (const qint64 id = query.value(0).toLongLong();
+                    scanned.isEmpty() || scanned.contains(id) || (filter.alsoId && id == filter.alsoId))
+                    candidates << id;
+            if (query.lastError().isValid())
+                return fail(query.lastError().text());
+        }
+        prepare();
+        for (const qint64 id : std::as_const(candidates)) {
+            const std::optional<bool> match = holds(id, nullptr);
+            if (!match)
+                return fail(text.lastError().text());
+            if (*match)
+                ids << id;
+        }
+        return true;
+    };
+    bool read = false;
+    try {
+        read = scan();
+    } catch (...) {
+        // Otherwise the snapshot stays open until this connection closes,
+        // and the next begin() on it fails.
+        rollback();
+        throw;
     }
+    text.finish();
+    if (!read) {
+        rollback();
+        return -1;
+    }
+    if (!commit())
+        return -1;
 #ifdef READSTR_TESTS
     if (filterWriteHook)
         filterWriteHook();

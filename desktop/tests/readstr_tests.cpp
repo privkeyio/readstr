@@ -29375,6 +29375,38 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         QCOMPARE(rawCount(path, "SELECT is_read FROM items"), 1);
     }
 
+    // Marking a view of a tag read by its words finds the articles in the
+    // view as the tags it read: a feed given another spelling of the tag
+    // with the same NFC after they are read, before the articles are looked
+    // for, is still in the view, and its article is marked.
+    void markingAViewReadByWordsFollowsATagRespelledBeforeTheScan()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/readstr.db";
+        Store store;
+        QVERIFY(store.open(path));
+        const QString nfc = QString("caf") + QChar(0xE9), nfd = QString("cafe") + QChar(0x0301);
+        const qint64 a = store.addFeed("https://a.invalid/feed", "A");
+        QVERIFY(store.setFeedTags(a, {nfc}));
+        ParsedItem item;
+        item.guid = item.title = "In A";
+        QCOMPARE(store.saveItems(a, {item}), 1);
+        QString error;
+        Store::wordsScopeHook = [&] {
+            error += rawExec(path, QStringLiteral("UPDATE feeds SET tags = json_array('%1')").arg(nfd));
+        };
+        const auto unhook = qScopeGuard([] { Store::wordsScopeHook = nullptr; });
+        ArticleFilter filter;
+        filter.tags = {nfc};
+        filter.includeWords = {"In"};
+        QList<ReadChange> changes;
+        QCOMPARE(store.markRead(filter, std::numeric_limits<qint64>::max(), &changes), 1);
+        QCOMPARE(error, QString());
+        QCOMPARE(store.feed(a)->tags, QStringList{nfd});
+        QCOMPARE(changes.size(), 1);
+        QCOMPARE(rawCount(path, "SELECT is_read FROM items"), 1);
+    }
+
     // A tag given here is stored as it was checked. Qt's NFC can leave the
     // character after a supplementary composition apart, so that a second
     // pass composes it; a tag one unit too long after the first pass and in
