@@ -52,6 +52,11 @@ constexpr qint64 regexMaxMemory = 1024 * 1024;
 // whole word and plain text are looked for everywhere, in time that grows
 // with the text and the pattern's length only.
 constexpr int maxRegexSubject = 64 * 1024;
+// UAX #15's Stream-Safe Text Format allows no more than this many
+// non-starters (characters of a canonical combining class other than 0) in
+// a row; no language writes more, only an attempt to stack marks without
+// end does.
+constexpr int maxNonStarters = 30;
 
 // Why a pattern cannot be used: a regular expression RE2 cannot compile is
 // Invalid, or Unsupported when it uses a lookaround or a backreference,
@@ -161,6 +166,15 @@ QString matchingForm(QString text);
 // looked for in its matchingForm() like any other: a no-break space as a
 // plain one.
 QString matchingPattern(const QString &pattern);
+// `text` in Unicode's NFC, composed with the canonical composition
+// matchingForm() uses rather than by Qt, whose NFC can leave the character
+// after a supplementary composition apart (matchingForm() in the .cpp), so
+// that normalizing its result again would change it; this one's result is
+// its own NFC. Text it leaves alone comes back sharing its data. Its time
+// grows with the text's length, and a little faster in a long run of
+// combining marks, which are put in order by sorting. Text with half of a
+// surrogate pair is the caller's to refuse first.
+QString canonicalComposition(const QString &text);
 
 // What the rules make of one article. A hide wins over everything and ends
 // the evaluation; mark-read and highlight add up.

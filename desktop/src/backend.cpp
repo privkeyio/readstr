@@ -3863,7 +3863,7 @@ int Backend::renameTag(const QString &name, const QString &to) {
         return refuseOrganize(failure, tr("the library is not open"));
     if (const QString why = Sync::tagProblem(to); !why.isEmpty())
         return refuseOrganize(failure, why);
-    const QString tag = to.trimmed();
+    const QString tag = Sync::typedTag(to);
     const bool selected = selectedTag() == name;
     const quint64 selection = m_sourceSelections;
     return organize([name, tag](const OrganizeChange &) { return tr("renamed the tag %1 to %2").arg(name, tag); },

@@ -1996,7 +1996,7 @@ bool Store::tagImportedFeeds(const QList<ImportedTags> &tags, int *tagged) {
         for (const QString &candidate : candidates) {
             if (kept.size() >= Sync::maxTagsPerFeed || examined++ >= Opml::maxTagsPerOutline)
                 break;
-            const QString tag = candidate.trimmed();
+            const QString tag = Sync::typedTag(candidate);
             if (tag.isEmpty() || seen.contains(tag) || !Sync::tagProblem(tag).isEmpty())
                 continue;
             const QString name = Sync::tagName(tag);
@@ -3894,7 +3894,7 @@ bool Store::renameTag(const QString &name, const QString &to, OrganizeChange *ch
     // storableTag()), and one would reach SQLite as broken UTF-8.
     if (Sync::hasLoneSurrogate(name))
         return fail(Sync::noSuchTag(name));
-    const QString tag = to.trimmed();
+    const QString tag = Sync::typedTag(to);
     if (const QString why = Sync::tagProblem(tag); !why.isEmpty())
         return fail(why);
     return retagFeeds(name, tag, change, expectedPubkey);

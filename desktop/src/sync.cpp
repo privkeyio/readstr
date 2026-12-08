@@ -11,6 +11,7 @@
 
 #include "feedparser.h"
 #include "fetcher.h"
+#include "keywordfilter.h"
 #include "library.h"
 #include "nip19.h"
 #include "nostrevent.h"
@@ -18,6 +19,76 @@
 namespace Sync {
 namespace {
 QString tr(const char *text, int n = -1) { return QCoreApplication::translate("Sync", text, nullptr, n); }
+
+// Whether fonts draw `point` as an empty cell: the Hangul fillers, which
+// KeywordFilter::isInvisible() leaves out as they leave a gap, the blank
+// braille pattern, and the musical null notehead. "news" with one after it
+// would show as "news" with a space at most, so none is taken anywhere in a
+// tag.
+bool isBlank(char32_t point) {
+    return point == 0x115F || point == 0x1160 || point == 0x3164 || point == 0xFFA0 || point == 0x2800
+           || point == 0x1D159;
+}
+
+// Whether a reader sees nothing of `point` on its own: a space, a control
+// or format character, any of Unicode's default-ignorable ones (joiners,
+// variation selectors, tag characters; KeywordFilter::isInvisible()), a
+// combining mark, which only changes the character before it, or a blank
+// (isBlank()). A tag made only of these shows as nothing in the sources
+// pane, or as a dotted circle.
+bool showsNothing(char32_t point) {
+    switch (QChar::category(point)) {
+    case QChar::Mark_NonSpacing:
+    case QChar::Mark_SpacingCombining:
+    case QChar::Mark_Enclosing:
+    case QChar::Other_Control:
+    case QChar::Other_Format:
+        return true;
+    default:
+        return QChar::isSpace(point) || KeywordFilter::isInvisible(point) || isBlank(point);
+    }
+}
+
+// Whether `point` is a symbol an emoji sequence can join: an emoji, or a
+// skin tone modifier.
+bool isSymbol(char32_t point) {
+    const QChar::Category category = QChar::category(point);
+    return category == QChar::Symbol_Other || category == QChar::Symbol_Modifier;
+}
+
+// The length of the subdivision flag that starts at `from` in `points`, or
+// 0 when none does. Tag characters (U+E0020 to U+E007F) draw as nothing
+// anywhere else, so "news" followed by ASCII mirrored in them would read as
+// "news" while it is another tag, and could carry text no one sees. The
+// only emoji tag sequences Unicode recommends (UTS #51) are the flags of
+// England, Scotland, and Wales: the black flag U+1F3F4, "gbeng", "gbsct",
+// or "gbwls" in tag characters, and the cancel tag U+E007F. Any other
+// subdivision id would still let a flag carry a few letters no one sees.
+qsizetype flagLength(const QList<uint> &points, qsizetype from) {
+    constexpr qsizetype length = 7;
+    if (from + length > points.size() || points.at(from) != 0x1F3F4 || points.at(from + length - 1) != 0xE007F)
+        return 0;
+    QByteArray id;
+    for (qsizetype i = from + 1; i < from + length - 1; ++i)
+        id += char(points.at(i) >= 0xE0020 && points.at(i) <= 0xE007E ? points.at(i) - 0xE0000 : 0);
+    return id == "gbeng" || id == "gbsct" || id == "gbwls" ? length : 0;
+}
+
+// The longest text given as a tag that is put in NFC: one this long is too
+// long for a tag in any form NFC could make of it, and composing is still
+// cheap at this length, where an OPML outline's categories have no bound.
+constexpr qsizetype maxComposedLength = 4 * maxTagLength;
+
+// `text` in NFC, as KeywordFilter::canonicalComposition() makes it, so
+// putting it in NFC again leaves it as it is, which Qt's NFC does not
+// always do (a tag checked once and stored after a second pass could then
+// be longer than maxTagLength). Text longer than maxComposedLength, or with
+// half of a surrogate pair, is left as it is, to be refused.
+QString composed(const QString &text) {
+    if (text.size() > maxComposedLength || hasLoneSurrogate(text))
+        return text;
+    return KeywordFilter::canonicalComposition(text);
+}
 }
 
 bool hasLoneSurrogate(const QString &text) {
@@ -57,9 +128,13 @@ QString tagName(const QString &tag) {
             name += QStringView(cleaned).mid(i, length);
         i += length;
     }
-    // A space each side of what was taken out is one space.
-    return name.simplified();
+    // A space each side of what was taken out is one space. Canonically
+    // equivalent spellings (an "é" as one character, or as "e" and a
+    // combining accent) draw the same, so in NFC they show as one tag.
+    return composed(name.simplified());
 }
+
+QString typedTag(const QString &tag) { return composed(tag.trimmed()); }
 
 QString categoryNameProblem(const QString &name) {
     const QString trimmed = name.trimmed();
@@ -76,7 +151,7 @@ QString categoryNameProblem(const QString &name) {
 }
 
 QString tagProblem(const QString &tag) {
-    const QString trimmed = tag.trimmed();
+    const QString trimmed = typedTag(tag);
     if (trimmed.isEmpty())
         return tr("A tag needs a name");
     if (trimmed.size() > maxTagLength)
@@ -174,7 +249,7 @@ std::optional<QStringList> parseTagList(const QString &text, QString *problem, c
     QStringList tags;
     for (const QString &entry : *entries) {
         const bool existing = kept.contains(entry);
-        const QString tag = existing ? entry : entry.trimmed();
+        const QString tag = existing ? entry : typedTag(entry);
         if (tag.isEmpty() || seen.contains(tag))
             continue;
         if (!existing) {
@@ -226,9 +301,64 @@ QString noSuchCategory(const QString &name) { return tr("There is no category %1
 QString noSuchTag(const QString &name) { return tr("No feed has the tag %1").arg(shownName(name)); }
 
 bool storableTag(const QString &tag) {
-    if (tag.size() > maxTagLength || tag.trimmed().isEmpty() || hasLoneSurrogate(tag))
+    if (tag.size() > maxTagLength || tag.trimmed().isEmpty() || hasLoneSurrogate(tag)
+        || std::any_of(tag.cbegin(), tag.cend(), [](QChar c) { return c.unicode() < 0x20; }))
         return false;
-    return std::none_of(tag.cbegin(), tag.cend(), [](QChar c) { return c.unicode() < 0x20; });
+    const QList<uint> points = tag.toUcs4();
+    if (std::all_of(points.cbegin(), points.cend(), showsNothing))
+        return false;
+    // An invisible character could otherwise make a tag that shows as
+    // another, or carry text no one sees: one per byte in variation
+    // selectors or in the rest of the tag block, or a joiner or selector
+    // after each letter of a word. Each is taken only where emoji and
+    // scripts need it, never between the letters of a word that has no use
+    // for it, and an ideographic variant not at all: one of 240 after each
+    // ideograph could carry a byte, and most draw as the ideograph alone.
+    int marks = 0;
+    for (qsizetype i = 0; i < points.size(); ++i) {
+        const char32_t point = points.at(i);
+        const char32_t before = i > 0 ? points.at(i - 1) : 0;
+        if (const qsizetype flag = flagLength(points, i)) {
+            i += flag - 1;
+            marks = 0;
+            continue;
+        }
+        // Past a run this long, marks only stack up on one character.
+        marks = QChar::isMark(point) ? marks + 1 : 0;
+        if (marks > KeywordFilter::maxNonStarters || isBlank(point))
+            return false;
+        if (!KeywordFilter::isInvisible(point))
+            continue;
+        const char32_t after = i + 1 < points.size() ? points.at(i + 1) : 0;
+        // A virama (canonical combining class 9) ends the consonant before
+        // a joiner or non-joiner that picks its half or full form (U+0915
+        // U+094D U+200D U+0937).
+        const bool afterVirama = i > 0 && QChar::combiningClass(before) == 9 && QChar::isLetter(after);
+        bool joins = false;
+        if (point == 0x200D)
+            // Between the emoji of a sequence (U+1F469 U+200D U+1F4BB), the
+            // one before it perhaps in emoji presentation (U+2764 U+FE0F
+            // U+200D U+1F525) or with a skin tone, or after a virama.
+            joins = afterVirama || (i > 0 && (isSymbol(before) || before == 0xFE0F) && isSymbol(after));
+        else if (point == 0x200C)
+            // Between two Arabic letters, as Persian keeps the forms of a
+            // compound apart (U+0645 U+06CC U+200C U+062E), or after a virama.
+            joins = afterVirama
+                    || (i > 0 && QChar::isLetter(before) && QChar::isLetter(after)
+                        && QChar::script(before) == QChar::Script_Arabic
+                        && QChar::script(after) == QChar::Script_Arabic);
+        else if (point == 0xFE0E || point == 0xFE0F)
+            // Text or emoji presentation, right after a symbol or punctuation
+            // mark that has both (U+2764 U+FE0F, U+203C U+FE0F), or after the
+            // digit, '#' or '*' of a keycap (U+0031 U+FE0F U+20E3). Never
+            // after a letter, where it would draw as nothing.
+            joins = i > 0 && !showsNothing(before)
+                    && (!QChar::isLetterOrNumber(before)
+                        || ((QChar::isDigit(before) || before == '#' || before == '*') && after == 0x20E3));
+        if (!joins)
+            return false;
+    }
+    return true;
 }
 
 std::optional<SyncAccount> account(const QString &text) {

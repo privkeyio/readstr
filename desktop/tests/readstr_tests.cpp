@@ -3426,17 +3426,20 @@ private slots:
         const QStringList tags{mark + "tag", "plain"};
         QVERIFY2(store.setFeedTags(feed, tags), qPrintable(store.lastError()));
         QCOMPARE(store.feed(feed)->tags, tags);
-        // The tag filter binds its tags as JSON too, which SQLite's json_each
-        // reads back with the mark, so the marked tag still lists the item.
+        // The tag filter never binds a tag with the mark, an invisible
+        // character no feed is given (Sync::storableTag()), so the marked
+        // tag lists nothing, and the plain one is another tag.
         ParsedItem item;
         item.guid = "tagged";
         item.title = "tagged";
         QCOMPARE(store.saveItems(feed, {item}), 1);
         ArticleFilter filter;
         filter.tags = {mark + "tag"};
-        QCOMPARE(titlesOf(store.articles(filter)), QStringList{"tagged"});
+        QCOMPARE(titlesOf(store.articles(filter)), QStringList{});
         filter.tags = {"tag"};
         QCOMPARE(titlesOf(store.articles(filter)), QStringList{});
+        filter.tags = {"plain"};
+        QCOMPARE(titlesOf(store.articles(filter)), QStringList{"tagged"});
         const QStringList relays{mark + "wss://relay.example.com"};
         QVERIFY2(store.setRelayHints(feed, relays), qPrintable(store.lastError()));
         QCOMPARE(store.feed(feed)->relayHints, relays);
@@ -15866,12 +15869,12 @@ private slots:
         QVERIFY(store.open(dir.path() + "/readstr.db"));
         QVERIFY(store.setSyncAccount(syncNpub(), syncPubkey(), {}));
         const QString a = "https://a.invalid/feed", b = "https://b.invalid/feed";
-        const QString rtl = QString("rtl") + QChar(0x202E) + "x";
+        const QString rtl = QString("rtl") + QChar(0x202E) + "x", spaced = "two  spaces";
         const QJsonObject first{
             {"rss", QJsonArray{a, b}},
             {"nostr", QJsonArray{syncNpub()}},
             {"tags", QJsonObject{{a, QJsonArray{"tech", "", " ", "tech", "news"}},
-                                 {b, QJsonArray{rtl, "x' OR 1=1 --"}},
+                                 {b, QJsonArray{spaced, rtl, "x' OR 1=1 --"}},
                                  // Spelled apart from the entry it is about.
                                  {"nostr:" + syncNpub(), QJsonArray{"people"}}}},
             {"categories",
@@ -15896,8 +15899,9 @@ private slots:
         QCOMPARE(feeds.value(a).categoryColor, QString("#aabbcc"));
         QCOMPARE(feeds.value(a).categoryIcon, QString("📰"));
         // Kept as the list has them, so a view of them finds them, and
-        // cleaned only where they are shown.
-        QCOMPARE(feeds.value(b).tags, (QStringList{rtl, "x' OR 1=1 --"}));
+        // cleaned only where they are shown; but not one with an invisible
+        // character (Sync::storableTag()).
+        QCOMPARE(feeds.value(b).tags, (QStringList{spaced, "x' OR 1=1 --"}));
         QCOMPARE(feeds.value(b).category, QString("Art"));
         QVERIFY(feeds.value(b).categoryColor.isEmpty() && feeds.value(b).categoryIcon.isEmpty());
         QCOMPARE(feeds.value(syncNpub()).tags, QStringList{"people"});
@@ -28950,9 +28954,11 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
             QVERIFY2(!Sync::tagProblem(tag).isEmpty(), qPrintable(tag));
             QVERIFY2(!Sync::tagProblem(tag).contains(QChar(0x202E)), qPrintable(tag));
         }
-        for (const QString &tag : {QString("abc") + QChar(0x202E) + "def", QString("x") + QChar(0x85) + "y",
-                                   QString("a") + QChar(0x200B) + "b"})
-            QVERIFY2(Sync::storableTag(tag), qPrintable(tag));
+        QVERIFY(Sync::storableTag(QString("x") + QChar(0x85) + "y"));
+        // An invisible character is not kept from the web app either, as a
+        // run of them could carry text no one sees.
+        for (const QString &tag : {QString("abc") + QChar(0x202E) + "def", QString("a") + QChar(0x200B) + "b"})
+            QVERIFY2(!Sync::storableTag(tag), qPrintable(tag));
         for (const QString &tag : {QString("rust"), QString("a, b"), QString("C++"), QString("🏳️‍🌈"),
                                    QString("日本語"), QString("say \"hi\"")})
             QVERIFY2(Sync::tagProblem(tag).isEmpty(), qPrintable(tag));
@@ -29019,6 +29025,253 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         Store library;
         QVERIFY(library.open());
         QCOMPARE(library.feed(b)->tags, remote + QStringList{"more"});
+    }
+
+    // A tag that shows as nothing, or with text hidden in tag characters, is
+    // neither typed, imported, nor mirrored; only the bad tag is left out.
+    // Spellings that differ only in how an accent is encoded are one tag,
+    // and a new one is kept in NFC.
+    void tagsShowAsSomethingAndHideNoText()
+    {
+        const QString hidden = ucs4({0xE006E, 0xE0065, 0xE0077, 0xE0073});
+        const QString smuggled = "news" + hidden;
+        const QString scotland = ucs4({0x1F3F4, 0xE0067, 0xE0062, 0xE0073, 0xE0063, 0xE0074, 0xE007F});
+        const QString coder = ucs4({0x1F469, 0x200D, 0x1F4BB});
+        const QString zwj(QChar(0x200D));
+        QStringList refused{zwj,
+                            hidden,
+                            hidden + ucs4({0xE007F}),
+                            smuggled,
+                            smuggled + ucs4({0xE007F}),
+                            QString(QChar(0x0301)),
+                            QString(QChar(0x3164)),
+                            QString(QChar(0x2800)),
+                            QString(QChar(0x3164)) + QChar(0x2800) + QChar(0x200D) + QChar(0xFE0F),
+                            ucs4({0xE0067, 0xE0062, 0xE0073, 0xE0063, 0xE0074, 0xE007F}),
+                            ucs4({0x1F3F4, 0xE0067, 0xE0062, 0xE0073, 0xE0063, 0xE0074}),
+                            ucs4({0x1F3F4, 0xE0047, 0xE0042, 0xE0053, 0xE0043, 0xE0054, 0xE007F}),
+                            ucs4({0x1F3F4, 0xE0067, 0xE0062, 0xE007F}),
+                            ucs4({0x1F3F4, 0xE0067, 0xE0062, 0xE0073, 0xE0063, 0xE0074, 0xE0078, 0xE0078,
+                                  0xE007F}),
+                            scotland + hidden,
+                            ucs4({0x1F3F4, 0xE007F}),
+                            // Subdivision flags Unicode does not
+                            // recommend could still carry letters.
+                            ucs4({0x1F3F4, 0xE0075, 0xE0073, 0xE0063, 0xE0061, 0xE007F}),
+                            ucs4({0x1F3F4, 0xE0031, 0xE0032, 0xE0033, 0xE0061, 0xE007F}),
+                            // Blank cells, and the invisible marks,
+                            // make another tag that shows as "news".
+                            QString("a") + QChar(0x3164) + "b",
+                            "news" + QString(QChar(0x3164)),
+                            "news" + QString(QChar(0x115F)),
+                            "news" + QString(QChar(0xFFA0)),
+                            "news" + QString(QChar(0x2800)),
+                            "news" + ucs4({0x1D159}),
+                            "news" + QString(QChar(0x034F)),
+                            "news" + QString(QChar(0x180B)),
+                            "news" + QString(QChar(0x180F)),
+                            "news" + QString(QChar(0x17B4)),
+                            QString("ne") + QChar(0x200B) + "ws",
+                            // A joiner, non-joiner, or selector after
+                            // each letter of a word, or an ideographic
+                            // variant, could carry a bit or a byte.
+                            ucs4({'n', 0x200D, 'e', 0x200D, 'w', 0x200D, 's'}),
+                            ucs4({'n', 0x200C, 'e', 'w', 's'}),
+                            ucs4({'n', 0xFE0E, 'e', 0xFE0F, 'w', 's'}),
+                            ucs4({'1', 0xFE0F}),
+                            ucs4({0x845B, 0xE0100})};
+        refused += smuggledTags();
+        for (const QString &tag : refused) {
+            QVERIFY2(!Sync::storableTag(tag), qPrintable(tag));
+            QVERIFY2(!Sync::tagProblem(tag).isEmpty(), qPrintable(tag));
+        }
+        const QStringList accepted{scotland,
+                                   "flag " + scotland,
+                                   ucs4({0x1F3F4, 0xE0067, 0xE0062, 0xE0077, 0xE006C, 0xE0073, 0xE007F}),
+                                   ucs4({0x1F3F4}),
+                                   coder,
+                                   QString("e") + QChar(0x0301),
+                                   "e" + QString(KeywordFilter::maxNonStarters, QChar(0x0301)),
+                                   // A heart in emoji presentation, a heart on
+                                   // fire, and a keycap.
+                                   ucs4({0x2764, 0xFE0F}),
+                                   ucs4({0x2764, 0xFE0F, 0x200D, 0x1F525}),
+                                   ucs4({0x0031, 0xFE0F, 0x20E3}),
+                                   // A double exclamation mark in emoji
+                                   // presentation, a man running, a woman
+                                   // coder with a skin tone, and a half form
+                                   // in Devanagari.
+                                   ucs4({0x203C, 0xFE0F}),
+                                   ucs4({0x1F3C3, 0x200D, 0x2642, 0xFE0F}),
+                                   ucs4({0x1F469, 0x1F3FD, 0x200D, 0x1F4BB}),
+                                   ucs4({0x0915, 0x094D, 0x200D, 0x0937})};
+        for (const QString &tag : accepted) {
+            QVERIFY2(Sync::storableTag(tag), qPrintable(tag));
+            QVERIFY2(Sync::tagProblem(tag).isEmpty(), qPrintable(tag));
+        }
+        // A Persian compound keeps its non-joiner when a synced list has it
+        // ("می‌خواهم"), though a tag typed here is shown without one.
+        QVERIFY(Sync::storableTag(ucs4({0x0645, 0x06CC, 0x200C, 0x062E, 0x0648, 0x0627, 0x0647, 0x0645})));
+
+        // NFC and NFD show as one tag; a new one is kept in NFC, and one the
+        // feed carries already stays as it is spelled.
+        const QString nfc = QString("caf") + QChar(0xE9), nfd = QString("cafe") + QChar(0x0301);
+        QCOMPARE(Sync::tagName(nfd), nfc);
+        QCOMPARE(Sync::typedTag(" " + nfd + " "), nfc);
+        QString problem;
+        QCOMPARE(Sync::parseTagList(nfd + ", " + nfc, &problem), std::optional<QStringList>({nfc}));
+        QCOMPARE(Sync::parseTagList(nfd + ", " + nfc, &problem, {nfd}), std::optional<QStringList>({nfd}));
+        QVERIFY(!Sync::parseTagList("news, " + smuggled, &problem).has_value());
+
+        // A synced list loses only the bad tags.
+        const qint64 now = 1800000000;
+        QTemporaryDir dir;
+        Store store;
+        QVERIFY(store.open(dir.path() + "/readstr.db"));
+        QVERIFY(store.setSyncAccount(syncNpub(), syncPubkey(), {}));
+        const QString a = "https://a.invalid/feed", b = "https://b.invalid/feed";
+        const QJsonObject list{
+            {"rss", QJsonArray{a, b}},
+            {"nostr", QJsonArray()},
+            {"tags", QJsonObject{{a, QJsonArray{"news", zwj, smuggled, scotland, QString(QChar(0x2800)), coder,
+                                                QString(QChar(0x0301)), nfd}},
+                                 {b, QJsonArray::fromStringList(QStringList{"news"} + smuggledTags())}}}};
+        const Sync::Outcome outcome = Sync::apply(
+            store, store.syncAccount(),
+            syncResult({syncEvent(Sync::subscriptionsKind, Sync::subscriptionsTag, list, now)}));
+        QVERIFY2(outcome.error.isEmpty() && outcome.problems.isEmpty(), qPrintable(outcome.problems.join("; ")));
+        QHash<QString, Feed> synced;
+        for (const Feed &each : store.feeds())
+            synced.insert(each.url, each);
+        QCOMPARE(synced.size(), 2);
+        const Feed feed = synced.value(a);
+        QCOMPARE(feed.tags, (QStringList{"news", scotland, coder, nfd}));
+        QCOMPARE(synced.value(b).tags, QStringList{"news"});
+
+        // Nor is a tag renamed to one; one renamed is kept in NFC.
+        QVERIFY(!store.renameTag("news", smuggled));
+        QVERIFY(!store.renameTag("news", zwj));
+        const QString upper = QString("CAFE") + QChar(0x0301);
+        QVERIFY2(store.renameTag(nfc, upper), qPrintable(store.lastError()));
+        QCOMPARE(store.feed(feed.id)->tags, (QStringList{"news", scotland, coder, QString("CAF") + QChar(0xC9)}));
+
+        // An imported feed loses only the bad tags too, and keeps a new one
+        // in NFC, once.
+        QTemporaryDir other;
+        Store imported;
+        QVERIFY(imported.open(other.path() + "/readstr.db"));
+        const QList<Opml::Outline> outlines{
+            {"B", "https://b.invalid/feed", {}, {},
+             {"ok", zwj, smuggled, QString(QChar(0x3164)), scotland, QString(QChar(0x0301)), coder, nfd, nfc}},
+            {"C", "https://c.invalid/feed", {}, {}, QStringList{"ok"} + smuggledTags()}};
+        const Library::Import result = Library::importOutlines(imported, outlines);
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        QHash<QString, Feed> added;
+        for (const Feed &each : imported.feeds())
+            added.insert(each.url, each);
+        QCOMPARE(added.size(), 2);
+        QCOMPARE(added.value("https://b.invalid/feed").tags, (QStringList{"ok", scotland, coder, nfc}));
+        QCOMPARE(added.value("https://c.invalid/feed").tags, QStringList{"ok"});
+    }
+
+    // A tag given here is stored as it was checked. Qt's NFC can leave the
+    // character after a supplementary composition apart, so that a second
+    // pass composes it; a tag one unit too long after the first pass and in
+    // bounds after the second would pass the check and be stored too long,
+    // and every other client would refuse the whole subscription list.
+    void tagsAreStoredAsTheyAreChecked()
+    {
+        for (const auto &[written, composite] : supplementaryCompositions()) {
+            for (const QString &after : {ucs4({0xAC00}), ucs4({0x1100, 0x1161}), QString("e") + QChar(0x0301)}) {
+                const QString typed = Sync::typedTag(written + after);
+                QCOMPARE(Sync::typedTag(typed), typed);
+                QCOMPARE(Sync::tagName(typed), typed);
+                QCOMPARE(typed, composite + after.normalized(QString::NormalizationForm_C));
+            }
+        }
+        // Two units in NFC from the Chakma pair, one from the syllable.
+        const QString raw = ucs4({0x11131, 0x11127, 0xAC00}) + QString(Sync::maxTagLength - 3, 'a');
+        const QString stored = ucs4({0x1112E, 0xAC00}) + QString(Sync::maxTagLength - 3, 'a');
+        QCOMPARE(stored.size(), Sync::maxTagLength);
+        QCOMPARE(Sync::typedTag(raw), stored);
+        QVERIFY(Sync::tagProblem(raw).isEmpty());
+        QString problem;
+        QCOMPARE(Sync::parseTagList(raw, &problem), std::optional<QStringList>({stored}));
+
+        QTemporaryDir dir;
+        Store store;
+        QVERIFY(store.open(dir.path() + "/readstr.db"));
+        const qint64 a = store.addFeed("https://a.invalid/feed", "A");
+        QVERIFY(store.setFeedTagList(a, raw));
+        QCOMPARE(store.feed(a)->tags, QStringList{stored});
+        QVERIFY(store.setFeedTagList(a, "news"));
+        QVERIFY2(store.renameTag("news", raw), qPrintable(store.lastError()));
+        QCOMPARE(store.feed(a)->tags, QStringList{stored});
+
+        QTemporaryDir other;
+        Store imported;
+        QVERIFY(imported.open(other.path() + "/readstr.db"));
+        const QList<Opml::Outline> outlines{{"B", "https://b.invalid/feed", {}, {}, {raw}}};
+        const Library::Import result = Library::importOutlines(imported, outlines);
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        QCOMPARE(imported.feeds().constFirst().tags, QStringList{stored});
+        for (const QString &tag : {store.feed(a)->tags.constFirst(), imported.feeds().constFirst().tags.constFirst()})
+            QVERIFY(tag.size() <= Sync::maxTagLength && Sync::storableTag(tag));
+    }
+
+    // A tag far too long to keep is refused without being put in NFC first,
+    // whose time grows with the square of what it changes in Qt; an OPML
+    // outline's categories have no bound of their own.
+    void tagsFarTooLongAreRefusedQuickly()
+    {
+        const QString huge(1000000, QChar(0x0344));
+        QElapsedTimer clock;
+        clock.start();
+        QCOMPARE(Sync::tagProblem(huge), QString("A tag can be at most %1 characters").arg(Sync::maxTagLength));
+        QCOMPARE(Sync::typedTag(" " + huge), huge);
+        QVERIFY(Sync::tagName(huge).size() > Sync::maxTagLength);
+        QTemporaryDir dir;
+        Store store;
+        QVERIFY(store.open(dir.path() + "/readstr.db"));
+        const QList<Opml::Outline> outlines{{"A", "https://a.invalid/feed", {}, {}, {huge, "ok"}}};
+        const Library::Import result = Library::importOutlines(store, outlines);
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        QCOMPARE(store.feeds().constFirst().tags, QStringList{"ok"});
+        QVERIFY2(clock.elapsed() < 1000, qPrintable(QString::number(clock.elapsed())));
+    }
+
+    // A tag kept from before such tags were refused stays where it was: it
+    // still has its row in the sources pane, which lists no article, as no
+    // view binds it, and it can still be renamed or deleted.
+    void tagsRefusedSinceTheyWereStoredCanBeRenamedOrDeleted()
+    {
+        QTemporaryDir dir;
+        Store store;
+        QVERIFY(store.open(dir.path() + "/readstr.db"));
+        const qint64 a = store.addFeed("https://a.invalid/feed", "A");
+        const QString old = QString("news") + QChar(0x3164);
+        QVERIFY(!Sync::storableTag(old));
+        QVERIFY(store.setFeedTags(a, {old}));
+        ParsedItem item;
+        item.guid = item.title = "In A";
+        QCOMPARE(store.saveItems(a, {item}), 1);
+
+        SourceModel model;
+        model.setLibrary(store.feeds(), LibraryCounts{1, 1, 0, 1});
+        const int row = model.rowOfTag(Sync::tagName(old));
+        QVERIFY(row >= 0);
+        QCOMPARE(model.row(row).tags, QStringList{old});
+        ArticleFilter filter;
+        filter.tags = model.row(row).tags;
+        QVERIFY(titlesOf(store.articles(filter)).isEmpty());
+
+        QVERIFY2(store.renameTag(Sync::tagName(old), "news"), qPrintable(store.lastError()));
+        QCOMPARE(store.feed(a)->tags, QStringList{"news"});
+        filter.tags = {"news"};
+        QCOMPARE(titlesOf(store.articles(filter)), QStringList{"In A"});
+        QVERIFY(store.setFeedTags(a, {old}));
+        QVERIFY2(store.deleteTag(Sync::tagName(old)), qPrintable(store.lastError()));
+        QVERIFY(store.feed(a)->tags.isEmpty());
     }
 
     // A change that changed nothing is not written again by its undo or
@@ -31397,6 +31650,39 @@ private:
         for (const auto &[written, composite] : supplementaryCompositions())
             parts << written;
         return parts;
+    }
+
+    // The text of `points`, written as code points.
+    static QString ucs4(std::initializer_list<char32_t> points)
+    {
+        return QString::fromUcs4(std::data(points), qsizetype(points.size()));
+    }
+
+    // Tags that show as "news" (or as a letter with an accent) while they are
+    // other tags, each with text or a run of characters hidden in it: in the
+    // tag block past the tag characters, in variation selectors (one for
+    // each byte of "secret"), in the combining grapheme joiner, in joiners
+    // and selectors with no character between them, and in a stack of
+    // marks.
+    static QStringList smuggledTags()
+    {
+        QString bytes, ideographic;
+        for (const char byte : QByteArray("secret"))
+            bytes += ucs4({char32_t(0xE0100 + uchar(byte) - 16)});
+        for (int i = 0; i < 4; ++i)
+            ideographic += ucs4({0xE0100});
+        return {"news" + ucs4({0xE0080, 0xE0081, 0xE0FFF}),
+                "news" + ucs4({0xE0001}),
+                "news" + bytes,
+                "news" + ucs4({0xFE00, 0xFE01, 0xFE0F}),
+                "news" + ucs4({0xFE0F, 0xFE0F}),
+                ucs4({0x845B, 0xE0100}) + ideographic,
+                "news" + QString(QChar(0x034F)),
+                "news" + ucs4({0x200D, 0xFE0F, 0x200D, 0xFE0F}),
+                ucs4({0x1F469, 0x200D, 0x200D, 0x1F4BB}),
+                "news" + ucs4({0x200D}),
+                "x" + QString(KeywordFilter::maxNonStarters + 1, QChar(0x0301)),
+                "e" + QString(250, QChar(0x0301))};
     }
 
     // Syncs the library under READSTR_HOME with the test key's npub, with
