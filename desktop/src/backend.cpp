@@ -83,8 +83,9 @@ QHash<qint64, QStringList> tagsByFeed(const QList<Feed> &feeds) {
 }
 
 // The feeds a view of `tags` lists, by id, sorted, as Store::articles()
-// picks them: those that carry every tag exactly as spelled, as the web
-// app's hasEvery has it, and none when one is a tag no feed can carry
+// picks them: those that carry every tag, as the web app's hasEvery has it,
+// each in any canonically equivalent spelling a feed can carry (KeywordFilter
+// ::canonicalComposition()), and none when one is a tag no feed can carry
 // (Sync::storableTag()).
 QList<qint64> feedsWithEvery(const QHash<qint64, QStringList> &tagsOf, const QStringList &tags) {
     QList<qint64> ids;
@@ -92,9 +93,17 @@ QList<qint64> feedsWithEvery(const QHash<qint64, QStringList> &tagsOf, const QSt
             return Sync::storableTag(tag);
         }))
         return ids;
-    for (auto it = tagsOf.cbegin(); it != tagsOf.cend(); ++it)
-        if (std::all_of(tags.cbegin(), tags.cend(), [&it](const QString &tag) { return it->contains(tag); }))
+    QSet<QString> names;
+    for (const QString &tag : tags)
+        names.insert(KeywordFilter::canonicalComposition(tag));
+    for (auto it = tagsOf.cbegin(); it != tagsOf.cend(); ++it) {
+        QSet<QString> carried;
+        for (const QString &tag : *it)
+            if (Sync::storableTag(tag))
+                carried.insert(KeywordFilter::canonicalComposition(tag));
+        if (carried.contains(names))
             ids << it.key();
+    }
     std::sort(ids.begin(), ids.end());
     return ids;
 }

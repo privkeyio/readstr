@@ -18100,6 +18100,30 @@ private slots:
         QCOMPARE(backend.selectedViewId(), QString("tagged"));
     }
 
+    // So does a view of a tag once another process gives another feed the
+    // tag in an equivalent spelling, which the view lists as the same tag.
+    void backendFollowsATagsViewToAnEquivalentSpelling()
+    {
+        QTemporaryDir dir;
+        const EnvironmentGuard guard({"READSTR_HOME"});
+        qputenv("READSTR_HOME", dir.path().toUtf8());
+        const auto [first, second] = seedLibrary();
+        const QString nfc = QString("caf") + QChar(0xE9), nfd = QString("cafe") + QChar(0x0301);
+        seedViews({savedView("tagged", {{"name", "Tagged"},
+                                        {"source", QJsonObject{{"kind", "tags"}, {"tags", QJsonArray{nfc}}}}})});
+        Store other;
+        QVERIFY(other.open());
+        QVERIFY(other.setFeedTags(first, {nfc}));
+        Backend backend;
+        backend.selectSource(backend.sources()->rowOfView("tagged"));
+        QCOMPARE(titlesOf(backend.articles()), (QStringList{"Newest", "Older", "Oldest"}));
+
+        QVERIFY(other.setFeedTags(second, {nfd}));
+        backend.selectArticle(0);
+        QTRY_COMPARE(backend.articles()->count(), 5);
+        QCOMPARE(backend.selectedViewId(), QString("tagged"));
+    }
+
     // A read article stays in Unread, in its place, until the view changes.
     void backendKeepsTheOpenArticleInItsView()
     {
@@ -29174,6 +29198,134 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
         QCOMPARE(added.value("https://c.invalid/feed").tags, QStringList{"ok"});
     }
 
+    // A presentation selector is taken only after a character Unicode gives
+    // a text and an emoji presentation, where it changes how it draws; after
+    // any other it draws as nothing, and could carry a bit.
+    void tagsTakePresentationSelectorsOnlyWhereTheyChooseOne()
+    {
+        for (const QString &tag : {ucs4({'.', 0xFE0E}), ucs4({'.', 0xFE0F}), ucs4({'a', 0xFE0F}),
+                                   ucs4({0x2713, 0xFE0F}), ucs4({'n', 'e', 'w', 's', '.', 0xFE0F}),
+                                   ucs4({'#', 0xFE0F}), ucs4({'2', 0xFE0F, '0', 0xFE0F}),
+                                   ucs4({'.', 0xFE0F, 0x200D, 0x1F525})}) {
+            QVERIFY2(!Sync::storableTag(tag), qPrintable(tag));
+            QVERIFY2(!Sync::tagProblem(tag).isEmpty(), qPrintable(tag));
+        }
+        for (const QString &tag :
+             {ucs4({0x2714, 0xFE0F}), ucs4({0x2764, 0xFE0F}), ucs4({0x203C, 0xFE0F}), ucs4({0x2764, 0xFE0E}),
+              ucs4({0x2764, 0xFE0F, 0x200D, 0x1F525}), ucs4({0x1F3C3, 0x200D, 0x2642, 0xFE0F}),
+              ucs4({0x0031, 0xFE0F, 0x20E3}), ucs4({'#', 0xFE0F, 0x20E3}), ucs4({'*', 0xFE0F, 0x20E3}),
+              ucs4({0x00A9, 0xFE0F}), ucs4({0x1F6F3, 0xFE0F})}) {
+            QVERIFY2(Sync::storableTag(tag), qPrintable(tag));
+            QVERIFY2(Sync::tagProblem(tag).isEmpty(), qPrintable(tag));
+        }
+    }
+
+    // A Persian non-joiner is kept after a letter with a vowel mark on it,
+    // as it is after a bare one, but still only between Arabic letters.
+    void tagsKeepANonJoinerAfterAVowelMark()
+    {
+        QVERIFY(Sync::storableTag(ucs4({0x0645, 0x0650, 0x200C, 0x062E})));
+        QVERIFY(Sync::storableTag(ucs4({0x0645, 0x200C, 0x0650, 0x062E})));
+        for (const QString &tag : {ucs4({0x0650, 0x200C, 0x062E}), ucs4({'a', 0x0650, 0x200C, 0x062E}),
+                                   ucs4({0x0645, 0x0650, 0x200C, 'a'}), ucs4({0x0645, 0x0650, 0x200C}),
+                                   ucs4({0x0645, 0x0650, 0x200C, 0x0650}), ucs4({'n', 0x200C, 'e', 'w', 's'})})
+            QVERIFY2(!Sync::storableTag(tag), qPrintable(tag));
+    }
+
+    // A view of a tag lists the feeds that carry it in any canonically
+    // equivalent spelling: one tagged here is stored in NFC, while a view or
+    // a synced list may have it with its accent apart. A view that needs
+    // every one of its tags takes either spelling of each; one spelled with
+    // a space more is still another tag, and a spelling no feed can carry
+    // still binds nothing.
+    void viewsMatchCanonicallyEquivalentSpellings()
+    {
+        QTemporaryDir dir;
+        Store store;
+        QVERIFY(store.open(dir.path() + "/readstr.db"));
+        const QString nfc = QString("caf") + QChar(0xE9), nfd = QString("cafe") + QChar(0x0301);
+        const qint64 a = store.addFeed("https://a.invalid/feed", "A");
+        const qint64 b = store.addFeed("https://b.invalid/feed", "B");
+        const qint64 c = store.addFeed("https://c.invalid/feed", "C");
+        QVERIFY(store.setFeedTags(a, {nfd, "news"}));
+        QVERIFY(store.setFeedTags(b, {nfc}));
+        QVERIFY(store.setFeedTags(c, {"news"}));
+        for (const auto &[feed, title] : {std::pair{a, "In A"}, std::pair{b, "In B"}, std::pair{c, "In C"}}) {
+            ParsedItem item;
+            item.guid = item.title = title;
+            QCOMPARE(store.saveItems(feed, {item}), 1);
+        }
+        const auto titles = [&store](const QStringList &tags, bool anyTag, const QStringList &words = {}) {
+            ArticleFilter filter;
+            filter.tags = tags;
+            filter.anyTag = anyTag;
+            filter.includeWords = words;
+            QStringList found = titlesOf(store.articles(filter));
+            found.sort();
+            return found;
+        };
+        for (const bool anyTag : {false, true}) {
+            for (const QString &tag : {nfc, nfd}) {
+                QCOMPARE(titles({tag}, anyTag), (QStringList{"In A", "In B"}));
+                QCOMPARE(titles({tag, nfc, nfd}, anyTag), (QStringList{"In A", "In B"}));
+                QCOMPARE(titles({tag}, anyTag, {"In"}), (QStringList{"In A", "In B"}));
+            }
+            QCOMPARE(titles({"news"}, anyTag), (QStringList{"In A", "In C"}));
+        }
+        for (const QString &tag : {nfc, nfd}) {
+            QCOMPARE(titles({tag, "news"}, false), QStringList{"In A"});
+            QCOMPARE(titles({tag, "news"}, true), (QStringList{"In A", "In B", "In C"}));
+        }
+        QVERIFY(titles({nfc + " "}, false).isEmpty());
+        QVERIFY(titles({nfd + " "}, true).isEmpty());
+        const QString hidden = nfc + QChar(0x200B);
+        QVERIFY(!Sync::storableTag(hidden));
+        QVERIFY(titles({hidden}, false).isEmpty());
+        QVERIFY(titles({hidden}, true).isEmpty());
+        QCOMPARE(titles({hidden, "news"}, true), (QStringList{"In A", "In C"}));
+
+        // The sources pane's row of the tag lists both, as one tag.
+        SourceModel model;
+        model.setLibrary(store.feeds(), LibraryCounts{3, 3, 0, 3});
+        const int row = model.rowOfTag(nfc);
+        QVERIFY(row >= 0);
+        QCOMPARE(model.row(row).tags, (QStringList{nfd, nfc}));
+        QCOMPARE(titles(model.row(row).tags, true), (QStringList{"In A", "In B"}));
+
+        // Marking a view read marks what it lists.
+        ArticleFilter filter;
+        filter.tags = {nfd};
+        QCOMPARE(store.markRead(filter, std::numeric_limits<qint64>::max()), 2);
+        filter.tags = {};
+        filter.unreadOnly = true;
+        QCOMPARE(titlesOf(store.articles(filter)), QStringList{"In C"});
+    }
+
+    // A rename matches the tag by how it shows, and joins a tag the feed
+    // carries that shows as the new name, but leaves every other tag as it
+    // is stored, two spellings of one name too.
+    void renamingATagKeepsTheOtherSpellingsOfAnother()
+    {
+        QTemporaryDir dir;
+        Store store;
+        QVERIFY(store.open(dir.path() + "/readstr.db"));
+        const QString nfc = QString("caf") + QChar(0xE9), nfd = QString("cafe") + QChar(0x0301);
+        const qint64 a = store.addFeed("https://a.invalid/feed", "A");
+        QVERIFY(store.setFeedTags(a, {nfc, nfd, "news"}));
+        QVERIFY2(store.renameTag("news", "daily"), qPrintable(store.lastError()));
+        QCOMPARE(store.feed(a)->tags, (QStringList{nfc, nfd, "daily"}));
+        QVERIFY2(store.renameTag("daily", nfd), qPrintable(store.lastError()));
+        QCOMPARE(store.feed(a)->tags, (QStringList{nfc, nfd}));
+        QVERIFY(store.setFeedTags(a, {"news", "daily", nfd}));
+        QVERIFY2(store.renameTag("news", "daily"), qPrintable(store.lastError()));
+        QCOMPARE(store.feed(a)->tags, (QStringList{"daily", nfd}));
+        QVERIFY2(store.renameTag(nfc, "news"), qPrintable(store.lastError()));
+        QCOMPARE(store.feed(a)->tags, (QStringList{"daily", "news"}));
+        QVERIFY(store.setFeedTags(a, {nfc, "news", nfd}));
+        QVERIFY2(store.deleteTag(nfd), qPrintable(store.lastError()));
+        QCOMPARE(store.feed(a)->tags, QStringList{"news"});
+    }
+
     // A tag given here is stored as it was checked. Qt's NFC can leave the
     // character after a supplementary composition apart, so that a second
     // pass composes it; a tag one unit too long after the first pass and in
@@ -29181,7 +29333,16 @@ while IFS= read -r line; do printf '%s\n' "${line%$'\r'}"; done <&3 > "$READSTR_
     // and every other client would refuse the whole subscription list.
     void tagsAreStoredAsTheyAreChecked()
     {
+        // As in matchingFormComposesAfterSupplementaryPairs(), a row with a
+        // character this Qt's Unicode does not have yet is skipped.
+        const auto known = [](const QString &text) {
+            const QList<uint> points = text.toUcs4();
+            return std::all_of(points.begin(), points.end(),
+                               [](uint point) { return QChar::unicodeVersion(point) != QChar::Unicode_Unassigned; });
+        };
         for (const auto &[written, composite] : supplementaryCompositions()) {
+            if (!known(written + composite))
+                continue;
             for (const QString &after : {ucs4({0xAC00}), ucs4({0x1100, 0x1161}), QString("e") + QChar(0x0301)}) {
                 const QString typed = Sync::typedTag(written + after);
                 QCOMPARE(Sync::typedTag(typed), typed);

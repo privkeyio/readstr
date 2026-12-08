@@ -256,7 +256,9 @@ struct ArticleFilter {
     QList<qint64> scannedIds = {};
     // Only the articles of feeds that carry every one of these tags, as the
     // web app's tag filter has it (Prisma's hasEvery), so a view of tags no
-    // feed carries lists nothing. alsoId is listed only within them.
+    // feed carries lists nothing. A feed carries a tag in any canonically
+    // equivalent spelling, so a tag stored in NFC and one with its accent
+    // apart are one tag here. alsoId is listed only within them.
     QStringList tags = {};
     // Any one of `tags` will do rather than every one: a tag in the sources
     // pane stands for every spelling of it that shows the same
