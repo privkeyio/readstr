@@ -755,11 +755,13 @@ private:
     // The filter rules as kept, one JSON text each, in order.
     QStringList filterSource(bool *ok);
     // articles() and markRead() for a filter with words, `match` its
-    // search, and `where` and `values` what markRead() has worked out.
+    // search, and `where` what markRead() works out: the WHERE clause, its
+    // values added to those it is given, as the library has it when called.
     QList<Article> articlesByWords(const ArticleFilter &filter, const QString &match, bool *scanCapped,
                                    QList<qint64> *scannedIds);
-    int markReadByWords(const ArticleFilter &filter, qint64 upToId, const QString &where, const QVariantList &values,
-                        qint64 now, QList<ReadChange> *changes, qsizetype maxChanges, bool *overflow);
+    int markReadByWords(const ArticleFilter &filter, qint64 upToId,
+                        const std::function<QString(QVariantList &)> &where, qint64 now, QList<ReadChange> *changes,
+                        qsizetype maxChanges, bool *overflow);
 
     QString m_connection;
     QSqlDatabase m_db;
