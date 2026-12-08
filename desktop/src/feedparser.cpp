@@ -13,6 +13,8 @@
 
 #include <algorithm>
 #include <iterator>
+#include <tuple>
+#include <utility>
 
 #include "keywordfilter.h"
 
@@ -399,6 +401,13 @@ bool referencesAreAscii(const QByteArray &data) {
     return false;
 }
 
+// A name in a tag ends at any byte no XML name holds. A '<' is among them,
+// so no scan of a name runs past the next tag, and a run of '<' is read in
+// linear time.
+bool isNameEnd(char byte) {
+    return byte == '>' || byte == '/' || byte == '<' || QChar::isSpace(uchar(byte));
+}
+
 // Where the element whose start tag begins at `start` ends, past its end
 // tag, when its local name is guid, id, or link, in any namespace (an
 // <atom:link>'s href, an Atom <id>); otherwise the byte after the '<'. A
@@ -409,7 +418,6 @@ bool referencesAreAscii(const QByteArray &data) {
 // is copied as written, as a comment left open is.
 qsizetype identityElementEnd(QByteArrayView data, qsizetype start) {
     const qsizetype size = data.size();
-    const auto isNameEnd = [](char byte) { return byte == '>' || byte == '/' || QChar::isSpace(uchar(byte)); };
     qsizetype nameEnd = start + 1;
     while (nameEnd < size && !isNameEnd(data.at(nameEnd)))
         ++nameEnd;
@@ -457,6 +465,45 @@ qsizetype identityElementEnd(QByteArrayView data, qsizetype start) {
     return size;
 }
 
+// Where the xml:base attribute's value in the start tag that begins at
+// `start` lies, from its opening quote to past its closing one, or an empty
+// range when the tag has none. The scan stops at a '<', which no attribute
+// value holds, so it never runs past the next tag.
+std::pair<qsizetype, qsizetype> xmlBaseValue(QByteArrayView data, qsizetype start) {
+    const qsizetype size = data.size();
+    const auto skipSpace = [&](qsizetype i) {
+        while (i < size && QChar::isSpace(uchar(data.at(i))))
+            ++i;
+        return i;
+    };
+    qsizetype i = start + 1;
+    while (i < size && !isNameEnd(data.at(i)))
+        ++i;
+    for (;;) {
+        i = skipSpace(i);
+        const qsizetype nameStart = i;
+        while (i < size && !isNameEnd(data.at(i)) && data.at(i) != '=')
+            ++i;
+        if (i == nameStart)
+            return {};
+        const QByteArrayView name = data.sliced(nameStart, i - nameStart);
+        i = skipSpace(i);
+        if (i >= size || data.at(i) != '=')
+            return {};
+        i = skipSpace(i + 1);
+        if (i >= size || (data.at(i) != '"' && data.at(i) != '\''))
+            return {};
+        qsizetype close = i + 1;
+        while (close < size && data.at(close) != data.at(i) && data.at(close) != '<')
+            ++close;
+        if (close >= size || data.at(close) == '<')
+            return {};
+        if (name == "xml:base")
+            return {i, close + 1};
+        i = close + 1;
+    }
+}
+
 // QXmlStreamReader resolves a character reference itself, so the "&#146;" a
 // Windows-authored feed writes in its XML, in a title or in escaped HTML,
 // would reach the text as U+0092, a control character read as a space,
@@ -475,7 +522,9 @@ qsizetype identityElementEnd(QByteArrayView data, qsizetype start) {
 // An item's guid, Atom id, and link are its key in the library, and are
 // left as written (identityElementEnd()): rewritten, "a&#146;b" and
 // "a&#8217;b" would read alike and two articles would share one key, and
-// an item keyed so before would be keyed anew and added again.
+// an item keyed so before would be keyed anew and added again. An xml:base
+// value is left as written on any element (xmlBaseValue()) for the same
+// reason, as a link resolved against it can be an item's key.
 QByteArray withWindows1252References(const QByteArray &data) {
     if (!data.contains("&#") || !referencesAreAscii(data))
         return data;
@@ -483,7 +532,12 @@ QByteArray withWindows1252References(const QByteArray &data) {
     const qsizetype size = data.size();
     QByteArray rewritten;
     qsizetype last = 0;
+    qsizetype baseStart = 0, baseEnd = 0;
     for (qsizetype i = 0; i < size;) {
+        if (i >= baseStart && i < baseEnd) {
+            i = baseEnd;
+            continue;
+        }
         if (data.at(i) == '<') {
             const auto skips = [&](QByteArrayView open, QByteArrayView close) {
                 if (!view.sliced(i).startsWith(open))
@@ -492,8 +546,12 @@ QByteArray withWindows1252References(const QByteArray &data) {
                 i = end < 0 ? size : end + close.size();
                 return true;
             };
-            if (!skips("<!--", "-->") && !skips("<![CDATA[", "]]>") && !skips("<?", "?>"))
-                i = identityElementEnd(view, i);
+            if (!skips("<!--", "-->") && !skips("<![CDATA[", "]]>") && !skips("<?", "?>")) {
+                const qsizetype end = identityElementEnd(view, i);
+                if (end == i + 1)
+                    std::tie(baseStart, baseEnd) = xmlBaseValue(view, i);
+                i = end;
+            }
             continue;
         }
         if (data.at(i) != '&' || i + 1 >= size || data.at(i + 1) != '#') {

@@ -2162,14 +2162,42 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
         return rules->evaluateLazily(
             item.title, [&] { return filterBody(item.summary, item.content, address, item.url); }, item.author);
     };
-    // The guids of this fetch's items, collected when an item first has an
-    // older key to look for.
-    QSet<QString> fetchedGuids;
-    for (ParsedItem item : items) {
-        // As SQLite keeps it, so the rules read the text the library has,
-        // here and in every later pass over it.
+    // As SQLite keeps it, so the rules read the text the library has, here
+    // and in every later pass over it.
+    QList<ParsedItem> incoming = items;
+    for (ParsedItem &item : incoming)
         for (QString *field : {&item.title, &item.url, &item.author, &item.summary, &item.content})
             *field = KeywordFilter::wellFormed(*field);
+    // The keys an older readstr may have given each item
+    // (windows1252LegacyKeys()), less those another item of this fetch has,
+    // and the guid of the item that has each key, or an empty one when items
+    // of different guids have it. Two articles of one fetch can have the
+    // same older key ("Bulletin—" and "Bulletin…" both read as "Bulletin"),
+    // and nothing tells which of them the row under it is, so neither takes
+    // it. The guids of this fetch's items are collected when an item first
+    // has an older key to look for.
+    QList<QStringList> olderKeys(incoming.size());
+    QHash<QString, QString> claimedBy;
+    QSet<QString> fetchedGuids;
+    for (qsizetype i = 0; i < incoming.size(); ++i) {
+        QStringList older = windows1252LegacyKeys(incoming.at(i));
+        if (older.isEmpty())
+            continue;
+        if (fetchedGuids.isEmpty())
+            for (const ParsedItem &fetched : std::as_const(incoming))
+                fetchedGuids.insert(fetched.guid);
+        older.removeIf([&fetchedGuids](const QString &key) { return fetchedGuids.contains(key); });
+        for (const QString &key : std::as_const(older)) {
+            const auto claim = claimedBy.constFind(key);
+            if (claim == claimedBy.cend())
+                claimedBy.insert(key, incoming.at(i).guid);
+            else if (*claim != incoming.at(i).guid)
+                claimedBy[key].clear();
+        }
+        olderKeys[i] = older;
+    }
+    for (qsizetype i = 0; i < incoming.size(); ++i) {
+        const ParsedItem &item = incoming.at(i);
         if (!item.address.isEmpty()) {
             version.addBindValue(feedId);
             version.addBindValue(item.address);
@@ -2268,18 +2296,12 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
         // that item's own row, which still lists it ("It s fine" beside
         // "It’s fine"), so it is not taken. Nor is a row added since the
         // migration, whose key no older readstr made. When more than one
-        // row has one of the keys, nothing tells which is this article's,
-        // so none is taken and the article is added beside them.
+        // row has one of the keys, or another item of this fetch has the
+        // row's key too, nothing tells which is this article's, so none is
+        // taken and the article is added beside them.
         if (isNew) {
-            QStringList older = windows1252LegacyKeys(item);
-            if (!older.isEmpty()) {
-                if (fetchedGuids.isEmpty())
-                    for (const ParsedItem &fetched : items)
-                        fetchedGuids.insert(fetched.guid);
-                older.removeIf([&fetchedGuids](const QString &key) { return fetchedGuids.contains(key); });
-            }
             QStringList stored;
-            for (const QString &key : std::as_const(older)) {
+            for (const QString &key : olderKeys.at(i)) {
                 legacy.addBindValue(feedId);
                 legacy.addBindValue(key);
                 if (!legacy.exec())
@@ -2288,7 +2310,7 @@ int Store::saveItems(qint64 feedId, const QList<ParsedItem> &items, int *markedR
                     stored << key;
                 legacy.finish();
             }
-            if (stored.size() == 1 && !rekeyFrom(stored))
+            if (stored.size() == 1 && claimedBy.value(stored.first()) == item.guid && !rekeyFrom(stored))
                 return -1;
         }
         qint64 rowId = 0;
