@@ -1029,8 +1029,9 @@ private slots:
         QCOMPARE(Store::matchExpression(QString(255, 'a') + "\U00010400"), "\"" + QString(255, 'a') + "\"*");
         QCOMPARE(Store::matchExpression("crab 🦀sea"), QString("\"crab\" \"🦀sea\"*"));
         for (const QString &none : {QString(), QString("   \t\n "), QString("*"), QString("\"\""), QString("( ) ^ * : -"),
-                                    QString("🦀 ✓")})
+                                    QString("© ✓")})
             QVERIFY2(Store::matchExpression(none).isEmpty(), qPrintable(none));
+        QCOMPARE(Store::matchExpression("🦀 ✓"), QString("\"🦀\"*"));
         // Control and bidirectional formatting characters never reach FTS5.
         QCOMPARE(Store::matchExpression(QString("ab") + QChar(0) + "c" + QChar(0x202E) + "d"), QString("\"ab\" \"cd\"*"));
         QCOMPARE(Store::matchExpression("日本語 naïve"), QString("\"日本語\" \"naïve\"*"));
@@ -3550,11 +3551,13 @@ private slots:
 
     // A term keeps what the index's tokenizer reads as part of a word and
     // nothing else. unicode61 classifies by Unicode 6.1: a superscript digit
-    // is a digit in it, so "hello²" is one word, and letters assigned since
-    // (U+30000, U+A7C0, U+0870) are word characters too. The few that 6.1
+    // is a digit in it, so "hello²" is one word, and whatever was assigned
+    // since, unassigned then, is a word character: letters (U+30000, U+A7C0,
+    // U+0870), but also emoji, currency signs and marks. The few that 6.1
     // called spacing marks and later versions letters (New Tai Lue vowel
-    // signs, two Vedic signs) part words, so a term of only those is no
-    // term at all, rather than a phrase that matches nothing.
+    // signs, two Vedic signs), and symbols 6.1 had, part words, so a term of
+    // only those is no term at all, rather than a phrase that matches
+    // nothing.
     void searchTermsFollowTheTokenizer()
     {
         // A superscript is searched for as the digit NFKC makes it.
@@ -3576,12 +3579,42 @@ private slots:
         QCOMPARE(Store::matchExpression("rust " + vedic), QString("\"rust\"*"));
         // The tokenizer keeps private-use characters in words, so a term
         // whose only word character is one is still searched for, and a lone
-        // one is a one-character word, matched whole.
+        // one, no letter or digit, is a prefix of the words it starts.
         const QString privateUse(QChar(0xE000));
-        QCOMPARE(Store::matchExpression(privateUse), "\"" + privateUse + "\"");
-        QCOMPARE(Store::matchExpression(vowel + privateUse), "\"" + vowel + privateUse + "\"");
+        QCOMPARE(Store::matchExpression(privateUse), "\"" + privateUse + "\"*");
+        QCOMPARE(Store::matchExpression(vowel + privateUse), "\"" + vowel + privateUse + "\"*");
         QCOMPARE(Store::matchExpression(privateUse + QChar(0xE001)), "\"" + privateUse + QChar(0xE001) + "\"*");
         QCOMPARE(Store::matchExpression("ab" + privateUse), "\"ab" + privateUse + "\"*");
+        // So are emoji and symbols Unicode 6.1 did not have, whatever Qt
+        // calls them now, while a symbol 6.1 had parts words. A lone one is
+        // a prefix, unlike a lone letter, as few words start with it.
+        const QString crab("\U0001F980");
+        const QString bitcoin(QChar(0x20BF));
+        const QString thinking("\U0001F914");
+        for (const QString &symbol : {crab, bitcoin, thinking}) {
+            QCOMPARE(Store::matchExpression(symbol), "\"" + symbol + "\"*");
+            QCOMPARE(Store::matchExpression("rust " + symbol), "\"rust\" \"" + symbol + "\"*");
+            QCOMPARE(Store::matchExpression(symbol + " rust"), "\"" + symbol + "\" \"rust\"*");
+            QCOMPARE(Store::matchExpression(symbol + symbol), "\"" + symbol + symbol + "\"*");
+            QCOMPARE(Store::matchExpression("(" + symbol + ")"), "\"(" + symbol + ")\"*");
+            QCOMPARE(Store::matchExpression(symbol + "c"), "\"" + symbol + "c\"*");
+            QCOMPARE(Store::matchExpression(symbol + " c"), "\"" + symbol + "\" \"c\"");
+            QCOMPARE(Store::matchExpression(symbol + "-7"), "\"" + symbol + "-7\"");
+        }
+        QCOMPARE(Store::matchExpression("rust ©"), QString("\"rust\"*"));
+        QCOMPARE(Store::matchExpression("c©"), QString("\"c©\""));
+        // A mark Unicode 6.1 did not have stays in the word, as a letter
+        // does, so one that starts a word makes it two characters long; and
+        // one of the two Mongolian marks 6.1 called letters likewise. A lone
+        // one is a prefix, as a lone symbol is.
+        for (const uint point : {0x1AB0u, 0x08D1u, 0x1885u}) {
+            const QString mark = QStringView(QChar::fromUcs4(char32_t(point))).toString();
+            QCOMPARE(Store::matchExpression(mark + "b"), "\"" + mark + "b\"*");
+            QCOMPARE(Store::matchExpression("a" + mark), "\"a" + mark + "\"*");
+            QCOMPARE(Store::matchExpression(mark), "\"" + mark + "\"*");
+        }
+        // A diacritic the tokenizer folds away is no part of the word.
+        QCOMPARE(Store::matchExpression(QString(QChar(0x0301)) + "b"), QString("\"") + QChar(0x0301) + "b\"");
         // The tokenizer reads "c" and then a separator, so the last word is
         // one letter and is matched whole.
         QCOMPARE(Store::matchExpression("c" + vowel), "\"c" + vowel + "\"");
@@ -3615,13 +3648,23 @@ private slots:
         ParsedItem privateItem;
         privateItem.guid = "private";
         privateItem.title = "icon " + privateUse + " here";
-        QCOMPARE(store.saveItems(feed, {plain, squared, later, privateItem}), 4);
+        ParsedItem crabItem;
+        crabItem.guid = "crab";
+        crabItem.title = "rust " + crab + " crate";
+        ParsedItem bitcoinItem;
+        bitcoinItem.guid = "bitcoin";
+        bitcoinItem.title = "price in " + bitcoin + " today";
+        ParsedItem crabWordItem;
+        crabWordItem.guid = "crab word";
+        crabWordItem.title = crab + "rust " + crab + thinking + " notes";
+        QCOMPARE(store.saveItems(feed, {plain, squared, later, privateItem, crabItem, bitcoinItem, crabWordItem}), 7);
         const auto sorted = [&store](const QString &query) {
             QStringList titles = searchTitles(store, query);
             titles.sort();
             return titles;
         };
-        QStringList all{plain.title, squared.title, later.title, privateItem.title};
+        QStringList all{plain.title, squared.title, later.title, privateItem.title,
+                        crabItem.title, bitcoinItem.title, crabWordItem.title};
         all.sort();
         QCOMPARE(sorted("hello²"), QStringList{squared.title});
         QCOMPARE(sorted("hello² there"), QStringList{squared.title});
@@ -3631,24 +3674,38 @@ private slots:
         QCOMPARE(sorted("world " + vowel), QStringList{plain.title});
         QCOMPARE(sorted(vowel + privateUse), QStringList{privateItem.title});
         QCOMPARE(sorted(privateUse), QStringList{privateItem.title});
+        // A lone emoji finds the words it starts, and with another term
+        // still needs both: "🦀rust" holds no word "rust".
+        QCOMPARE(sorted(crab), (QStringList{crabItem.title, crabWordItem.title}));
+        QCOMPARE(sorted(crab + "rust"), QStringList{crabWordItem.title});
+        QCOMPARE(sorted(crab + thinking), QStringList{crabWordItem.title});
+        QCOMPARE(sorted("rust " + crab), QStringList{crabItem.title});
+        QVERIFY(sorted("rust " + crab + thinking).isEmpty());
+        QCOMPARE(sorted(bitcoin), QStringList{bitcoinItem.title});
         // A query of only dropped terms is no search, as an empty box is.
         QCOMPARE(sorted(vowel), all);
         QCOMPARE(sorted(vedic + " " + vowel), all);
 
-        // Every character Qt calls a letter or digit, and the private-use
-        // characters of the BMP with a sample of the two private-use planes
-        // (all of them would double the run for no new kind of character),
-        // against the tokenizer itself: between two letters it either stays
-        // in their word or parts it, and a term of it alone is kept exactly
-        // when it stays. Every mark between two letters, likewise, leaves a
-        // last word of two letters, matched as a prefix, exactly when it
-        // stays. A newer SQLite or Qt that classifies one differently fails
-        // here. Each text goes to the tokenizer as indexItem() gives it, so
-        // an invisible mark (a variation selector, the combining grapheme
-        // joiner) is gone from it, as it is from a term, and an accent NFKC
-        // joins to the letter before it is joined. A character NFKC changes
-        // alone ("½", "ﬁ", a full-width letter) is left out: neither the
-        // index nor a term ever holds it, only what NFKC makes of it.
+        // Every code point but the surrogates, with only a sample of those
+        // private-use or unassigned outside the BMP (all of them would
+        // multiply the run for no new kind of character), against the
+        // tokenizer itself: between two letters it either stays in their
+        // word or parts it, and a term of it alone is kept exactly when it
+        // stays. Every mark, and every invisible character, between two
+        // letters, likewise, leaves a last word of two letters, matched as a
+        // prefix, exactly when it stays. And before a letter, each makes the
+        // term a prefix exactly when the tokenizer's word is two characters
+        // long, which a separator or a diacritic it folds away is not part
+        // of. Unicode 6.1 had no category for what it had not assigned, so
+        // every letter, symbol, mark or other character added since is
+        // checked here as well. A newer SQLite or Qt that classifies one
+        // differently fails here. Each text goes to the tokenizer as
+        // indexItem() gives it, so an invisible mark (a variation selector,
+        // the combining grapheme joiner) is gone from it, as it is from a
+        // term, and an accent NFKC joins to the letter before it is joined.
+        // A character NFKC changes alone ("½", "ﬁ", a full-width letter) is
+        // left out: neither the index nor a term ever holds it, only what
+        // NFKC makes of it.
         const auto removeTokenizer = qScopeGuard([] { QSqlDatabase::removeDatabase("tokenizer"); });
         {
             QSqlDatabase raw = QSqlDatabase::addDatabase("QSQLITE", "tokenizer");
@@ -3661,35 +3718,50 @@ private slots:
             QVERIFY(query.prepare("INSERT INTO t(rowid, x) VALUES (?, ?)"));
             const auto character = [](uint point) { return QStringView(QChar::fromUcs4(char32_t(point))).toString(); };
             const auto betweenLetters = [&character](uint point) { return "a" + character(point) + "b"; };
+            const auto beforeLetter = [&character](uint point) { return character(point) + "b"; };
             const auto asIndexed = [](const QString &text) { return KeywordFilter::matchingForm(text); };
-            QList<uint> lettersAndDigits, marks;
+            const qint64 before = qint64(QChar::LastValidCodePoint) + 1;
+            QList<uint> words, parts;
             for (uint point = 0; point <= QChar::LastValidCodePoint; ++point) {
-                const bool sampledPrivateUse = QChar::category(point) == QChar::Other_PrivateUse &&
-                                               (point <= 0xFFFF || (point & 0xFFF) == 0 || (point & 0xFFFF) == 0xFFFD);
-                if (QChar::isSurrogate(point) ||
-                    !(QChar::isLetterOrNumber(point) || QChar::isMark(point) || sampledPrivateUse) ||
+                const QChar::Category category = QChar::category(point);
+                const bool sampled = point <= 0xFFFF || (point & 0xFFF) == 0 || (point & 0xFFFE) == 0xFFFE ||
+                                     (point & 0xFFFF) == 0xFFFD ||
+                                     (category != QChar::Other_PrivateUse && category != QChar::Other_NotAssigned);
+                if (QChar::isSurrogate(point) || !sampled ||
                     (!KeywordFilter::isInvisible(point) && asIndexed(character(point)) != character(point)))
                     continue;
-                (QChar::isMark(point) ? marks : lettersAndDigits) << point;
-                query.addBindValue(qint64(point));
-                query.addBindValue(asIndexed(betweenLetters(point)));
-                QVERIFY2(query.exec(), qPrintable(query.lastError().text()));
+                (QChar::isMark(point) || KeywordFilter::isInvisible(point) ? parts : words) << point;
+                for (const auto &[rowid, text] : {std::pair(qint64(point), betweenLetters(point)),
+                                                  std::pair(before + point, beforeLetter(point))}) {
+                    query.addBindValue(rowid);
+                    query.addBindValue(asIndexed(text));
+                    QVERIFY2(query.exec(), qPrintable(query.lastError().text()));
+                }
             }
             QVERIFY(raw.commit());
-            QHash<qint64, int> words;
-            QVERIFY(query.exec("SELECT doc, count(*) FROM v GROUP BY doc"));
-            while (query.next())
-                words.insert(query.value(0).toLongLong(), query.value(1).toInt());
-            int differ = 0;
-            for (const uint point : lettersAndDigits) {
-                const bool kept = !Store::matchExpression(character(point)).isEmpty();
-                if (kept != (words.value(point) == 1) && ++differ <= 10)
-                    qWarning("U+%04X: kept %d, tokenizer words %d", point, kept, words.value(point));
+            QHash<qint64, int> found, longest;
+            QVERIFY(query.exec("SELECT doc, term FROM v"));
+            while (query.next()) {
+                const qint64 doc = query.value(0).toLongLong();
+                ++found[doc];
+                longest[doc] = std::max(longest.value(doc), int(query.value(1).toString().toUcs4().size()));
             }
-            for (const uint point : marks) {
+            int differ = 0;
+            for (const uint point : words) {
+                const bool kept = !Store::matchExpression(character(point)).isEmpty();
+                if (kept != (found.value(point) == 1) && ++differ <= 10)
+                    qWarning("U+%04X: kept %d, tokenizer words %d", point, kept, found.value(point));
+            }
+            for (const uint point : parts) {
                 const bool prefix = Store::matchExpression(betweenLetters(point)).endsWith(QLatin1Char('*'));
-                if (prefix != (words.value(point) == 1) && ++differ <= 10)
-                    qWarning("U+%04X: prefix %d, tokenizer words %d", point, prefix, words.value(point));
+                if (prefix != (found.value(point) == 1) && ++differ <= 10)
+                    qWarning("U+%04X: prefix %d, tokenizer words %d", point, prefix, found.value(point));
+            }
+            for (const uint point : words + parts) {
+                const bool prefix = Store::matchExpression(beforeLetter(point)).endsWith(QLatin1Char('*'));
+                if (prefix != (longest.value(before + point) >= 2) && ++differ <= 10)
+                    qWarning("U+%04X before a letter: prefix %d, tokenizer's longest word %d", point, prefix,
+                             longest.value(before + point));
             }
             QCOMPARE(differ, 0);
         }

@@ -244,7 +244,7 @@ int articles(const QString &command, const QStringList &arguments, QTextStream &
             return fail(command, QStringLiteral("the query is longer than %1 characters").arg(Store::maxQueryLength),
                         err);
         if (Store::matchExpression(filter.query).isEmpty())
-            return fail(command, "the query has no letters or digits to search for", err);
+            return fail(command, "the query has no words to search for", err);
     } else if (!options.positional.isEmpty()) {
         return fail(command, "takes no arguments", err);
     }
