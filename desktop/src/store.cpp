@@ -604,36 +604,43 @@ QString filterBody(const QString &summary, const QString &content, const QString
 }
 
 // Whether the index's tokenizer, unicode61, keeps a code point in a word.
-// It classifies by Unicode 6.1 and Qt by a newer version, and it keeps the
-// letters and digits assigned since then in words as well. Of what Qt calls
-// a letter or digit, only these differ: Unicode 6.1 called them spacing
-// marks, which the tokenizer reads as separators, and later versions letters
-// (the New Tai Lue vowel signs and two Vedic signs). The tokenizer also keeps
-// private-use characters in words, which Qt calls neither letters nor digits;
-// fonts draw icons and unencoded scripts with them, and a term of only those
-// dropped as punctuation would turn the search into no search at all. The
-// test searchTermsFollowTheTokenizer checks every code point against SQLite's
-// own tokenizer, so a newer SQLite or Qt that classifies one differently
-// fails there.
+// It classifies by Unicode 6.1, in which letters, digits, private-use
+// characters and unassigned code points are word characters, and Qt by a
+// newer version. Of what Qt calls a letter or digit, only these differ:
+// Unicode 6.1 called them spacing marks, which the tokenizer reads as
+// separators, and later versions letters (the New Tai Lue vowel signs and
+// two Vedic signs). Everything assigned since 6.1 was unassigned then, so
+// the tokenizer keeps it in words whatever it is now: an emoji such as
+// U+1F980, a currency sign such as U+20BF, a mark such as U+1AB0. The two
+// Mongolian marks 6.1 called letters (U+1885, U+1886) are word characters
+// as well. Symbols 6.1 had, such as U+00A9, part words. Private-use
+// characters are word characters too; fonts draw icons and unencoded scripts
+// with them. A term of only these dropped as punctuation would turn the
+// search into no search at all, or leave out a term the reader asked for.
+// Qt dates the noncharacters (U+FDD0, U+1FFFF) to the version that reserved
+// them, but they are unassigned, and words to the tokenizer, all but U+FFFE
+// and U+FFFF. The test searchTermsFollowTheTokenizer checks every code point
+// against SQLite's own tokenizer, so a newer SQLite or Qt that classifies one
+// differently fails there.
 bool isWordCharacter(uint point) {
     if ((point >= 0x19B0 && point <= 0x19C0) || point == 0x19C8 || point == 0x19C9 || point == 0x1CF2 ||
-        point == 0x1CF3)
+        point == 0x1CF3 || point == 0xFFFE || point == 0xFFFF)
         return false;
-    return QChar::isLetterOrNumber(point) || QChar::category(point) == QChar::Other_PrivateUse;
+    const QChar::Category category = QChar::category(point);
+    return QChar::isLetterOrNumber(point) || category == QChar::Other_PrivateUse ||
+           category == QChar::Other_NotAssigned || QChar::unicodeVersion(point) > QChar::Unicode_6_1 ||
+           point == 0x1885 || point == 0x1886;
 }
 
 // Whether unicode61 keeps a combining mark inside the word around it rather
-// than parting the word there: the diacritics remove_diacritics folds, and
-// marks Unicode 6.1 did not have, or called letters (two Mongolian ones).
+// than parting the word there, though it is no part of the word it indexes:
+// the diacritics remove_diacritics folds. The marks it indexes, those 6.1
+// did not have or called letters, are word characters (isWordCharacter()).
 // searchTermsFollowTheTokenizer checks every mark against the tokenizer.
 bool isWordMark(uint point) {
-    if (!QChar::isMark(point))
-        return false;
-    if (point >= 0x0300 && point <= 0x0331)
-        return point <= 0x0304 || (point >= 0x0306 && point <= 0x030C) || point == 0x030F || point == 0x0311 ||
-               point == 0x031B || (point >= 0x0323 && point <= 0x0328) || point == 0x032D || point == 0x032E ||
-               point >= 0x0330;
-    return point == 0x1885 || point == 0x1886 || QChar::unicodeVersion(point) > QChar::Unicode_6_1;
+    return (point >= 0x0300 && point <= 0x0304) || (point >= 0x0306 && point <= 0x030C) || point == 0x030F ||
+           point == 0x0311 || point == 0x031B || (point >= 0x0323 && point <= 0x0328) || point == 0x032D ||
+           point == 0x032E || point == 0x0330 || point == 0x0331;
 }
 
 // The rules `source` (filter_rules' entries, in order) holds, as
@@ -1095,10 +1102,11 @@ bool Store::prepareIndex(StoreQuery &insert) {
 
 bool Store::indexItem(StoreQuery &insert, qint64 id, const QString &title, const QString &author,
                       const QString &body) {
-    // The tokenizer keeps U+FFFE in a word, so "\uFFFEhello" would never be
-    // found as "hello"; it parts words here as FeedParser::cleanText() parts
-    // them in every search, for text that never went through it (an
-    // article's content, or a row stored before cleanText() did so).
+    // U+FFFE parts words here as FeedParser::cleanText() parts them in every
+    // search, for text that never went through it (an article's content, or
+    // a row stored before cleanText() did so). The tokenizer parts them there
+    // as well, as SQLite's UTF-8 reader turns U+FFFE into U+FFFD, a separator
+    // (isWordCharacter()), but the index does not rest on that reading.
     // Every column is indexed in its matchingForm(), as matchExpression()
     // reads the query, so invisible characters go and "proﬁt" is "profit".
     const auto words = [](const QString &text) {
@@ -1500,7 +1508,7 @@ QString Store::matchExpression(const QString &query) {
         terms << quoted;
         // The prefix applies to the last word the tokenizer finds in the
         // term (the "b" of "foo-b"), so that is the word measured: its run of
-        // letters and digits, through the marks the tokenizer keeps inside a
+        // word characters, through the marks the tokenizer keeps inside a
         // word but not past any other mark, which parts it. A lone letter of
         // a script written without spaces (Chinese, Japanese, Thai) still
         // matches as a prefix, as the tokenizer keeps a whole run of such
@@ -1515,7 +1523,10 @@ QString Store::matchExpression(const QString &query) {
                 ++lastWord;
                 lastLetter = *it;
             }
-        lastIsOneLetter = lastWord == 1 && QChar::category(lastLetter) != QChar::Letter_Other;
+        const bool lastIsLetterOrDigit =
+            (QChar::isLetter(lastLetter) && QChar::category(lastLetter) != QChar::Letter_Other) ||
+            QChar::isNumber(lastLetter);
+        lastIsOneLetter = lastWord == 1 && lastIsLetterOrDigit;
         if (terms.size() == maxQueryTerms)
             break;
     }
@@ -1523,7 +1534,10 @@ QString Store::matchExpression(const QString &query) {
         return {};
     // A last word of a single letter or digit is matched whole: as a prefix it
     // would merge every word it starts, which no prefix index covers, on
-    // each keystroke.
+    // each keystroke. A single emoji, symbol, mark, private-use or unassigned
+    // character is still a prefix, so that one finds the words it starts
+    // ("🦀rust", "🦀🦀"): few words start with any one of them, so its prefix
+    // scans little.
     if (!lastIsOneLetter)
         terms.last() += QLatin1Char('*');
     return terms.join(QLatin1Char(' '));

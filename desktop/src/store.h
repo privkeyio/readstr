@@ -667,11 +667,13 @@ public:
     // Null for none, a new name.
     static QString matchCategory(const QStringList &names, const QString &typed, const QString &renamed = {});
     // `query` as an FTS5 MATCH expression that is only ever words: every
-    // whitespace-separated term with a letter or digit in it, quoted as a
-    // string, so none can be an operator (AND, OR, NOT, NEAR), a column
-    // filter, a parenthesis, or a ^ or *, and the last matched as a prefix,
-    // as it may still be being typed, unless its last word is a single letter
-    // or digit (of a script that separates words with spaces).
+    // whitespace-separated term with a word character in it (a letter,
+    // digit, or other character the index's tokenizer keeps in words, such
+    // as an emoji newer than Unicode 6.1), quoted as a string, so none can
+    // be an operator (AND, OR, NOT, NEAR), a column filter, a parenthesis,
+    // or a ^ or *, and the last matched as a prefix, as it may still be
+    // being typed, unless its last word is a single letter or digit (of a
+    // script that separates words with spaces).
     // An unpaired surrogate becomes U+FFFD. Empty when no term is left. Input
     // past maxQueryLength characters, counted in the form the query is
     // matched in (KeywordFilter::matchingForm()), without the invisible
