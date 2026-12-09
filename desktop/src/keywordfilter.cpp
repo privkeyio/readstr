@@ -210,10 +210,6 @@ QString withoutInvisibles(QString text) {
 }
 
 namespace {
-// UAX #15's Stream-Safe Text Format allows no more than this many
-// non-starters (characters of a canonical combining class other than 0) in
-// a row, counted in the text's NFKD.
-constexpr int maxNonStarters = 30;
 // About as many UTF-16 units of NFKD as one QString::normalized() call is
 // given. Qt's normalization inserts each decomposition, and removes each
 // character it composes, in place, so its time grows with the square of
@@ -245,8 +241,8 @@ struct Form {
     // The text it is matched as, when that is not its NFKC: see
     // matchingForm() for the symbols that have one. Null for the others.
     QString replacement;
-    // Its own NFKD, for compose().
-    QString decomposed;
+    // Its own NFKD and NFD, for compose().
+    QString decomposed, canonical;
     char32_t first = 0, last = 0;
     // The non-starters it starts and ends with, and whether it is nothing
     // else.
@@ -397,6 +393,7 @@ const Tables &normalizationTables() {
             }
             Form form = describe(emitted, tables.supplementary);
             form.decomposed = text.normalized(QString::NormalizationForm_KD);
+            form.canonical = text.normalized(QString::NormalizationForm_D);
             if (emitted != text)
                 form.replacement = emitted;
             form.padded = word;
@@ -418,10 +415,12 @@ char32_t composite(const Tables &tables, char32_t first, char32_t second) {
     return tables.composites.value(pairKey(first, second), 0);
 }
 
-// NFKC of a piece, worked out here rather than by Qt: its NFKD from the
-// tables, each run of non-starters put in canonical order, and Unicode's
-// canonical composition. Linear, as no run is longer than maxNonStarters.
-QString compose(const Tables &tables, const QString &piece) {
+// NFKC of a piece, or NFC when not `compatible`, worked out here rather
+// than by Qt: its NFKD (or NFD) from the tables, each run of non-starters
+// put in canonical order, and Unicode's canonical composition. Linear when
+// no run is longer than maxNonStarters, as in matchingForm(); a longer run
+// is sorted, which takes a little more.
+QString compose(const Tables &tables, const QString &piece, bool compatible = true) {
     QList<char32_t> points;
     points.reserve(piece.size());
     for (qsizetype i = 0, width = 0; i < piece.size(); i += width) {
@@ -433,7 +432,7 @@ QString compose(const Tables &tables, const QString &piece) {
         }
         // The piece holds a replacement already, in place of what it
         // replaces, so each code point here is decomposed as itself.
-        for (const uint part : form->decomposed.toUcs4())
+        for (const uint part : (compatible ? form->decomposed : form->canonical).toUcs4())
             points << part;
     }
     const auto byClass = [](char32_t a, char32_t b) { return QChar::combiningClass(a) < QChar::combiningClass(b); };
@@ -623,6 +622,15 @@ QString matchingForm(QString text) {
     if (result == text)
         return text;
     return result;
+}
+
+QString canonicalComposition(const QString &text) {
+    // Nothing below U+00A0 has a decomposition or joins a character before
+    // it.
+    if (std::all_of(text.cbegin(), text.cend(), [](QChar c) { return c.unicode() < 0xA0; }))
+        return text;
+    const QString composed = compose(normalizationTables(), text, false);
+    return composed == text ? text : composed;
 }
 
 QString matchingPattern(const QString &pattern) {

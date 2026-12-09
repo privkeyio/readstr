@@ -256,7 +256,9 @@ struct ArticleFilter {
     QList<qint64> scannedIds = {};
     // Only the articles of feeds that carry every one of these tags, as the
     // web app's tag filter has it (Prisma's hasEvery), so a view of tags no
-    // feed carries lists nothing. alsoId is listed only within them.
+    // feed carries lists nothing. A feed carries a tag in any canonically
+    // equivalent spelling, so a tag stored in NFC and one with its accent
+    // apart are one tag here. alsoId is listed only within them.
     QStringList tags = {};
     // Any one of `tags` will do rather than every one: a tag in the sources
     // pane stands for every spelling of it that shows the same
@@ -642,6 +644,14 @@ public:
     // markReadByFilter(), and markRead() for a filter with words once a
     // batch is read and worked out, before it is written, on their thread.
     static inline std::function<void()> filterWriteHook;
+    // Only in the test build: called by markRead() for a filter with words
+    // once it has read the view's tags, before it looks for the articles in
+    // the view, on its thread.
+    static inline std::function<void()> wordsScopeHook;
+    // Only in the test build: called by markRead() for a filter without
+    // words just before it begins the transaction that reads the view's
+    // tags and marks its articles, on its thread.
+    static inline std::function<void()> markBeginHook;
     // Only in the test build: called by articles() for each article it
     // reads to look for a filter's words in.
     static inline std::function<void()> wordsReadHook;
@@ -753,11 +763,13 @@ private:
     // The filter rules as kept, one JSON text each, in order.
     QStringList filterSource(bool *ok);
     // articles() and markRead() for a filter with words, `match` its
-    // search, and `where` and `values` what markRead() has worked out.
+    // search, and `where` what markRead() works out: the WHERE clause, its
+    // values added to those it is given, as the library has it when called.
     QList<Article> articlesByWords(const ArticleFilter &filter, const QString &match, bool *scanCapped,
                                    QList<qint64> *scannedIds);
-    int markReadByWords(const ArticleFilter &filter, qint64 upToId, const QString &where, const QVariantList &values,
-                        qint64 now, QList<ReadChange> *changes, qsizetype maxChanges, bool *overflow);
+    int markReadByWords(const ArticleFilter &filter, qint64 upToId,
+                        const std::function<QString(QVariantList &)> &where, qint64 now, QList<ReadChange> *changes,
+                        qsizetype maxChanges, bool *overflow);
 
     QString m_connection;
     QSqlDatabase m_db;

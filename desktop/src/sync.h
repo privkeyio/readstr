@@ -63,8 +63,18 @@ inline constexpr int maxTagLength = 256;
 // control character or half of a surrogate pair. Older SQLite can cut a
 // value at an escaped U+0000 when it reads the JSON a feed's tags are kept
 // in, so "news\u0000local" would match "news", and half of a surrogate pair
-// is bound to SQLite as broken UTF-8. A tag that fails this is never stored,
-// so a view that names one lists nothing, and SQLite is never given it.
+// is bound to SQLite as broken UTF-8. It must also show as something, with
+// at least one character a reader sees, and hold no character drawn as a
+// blank, no run of more than KeywordFilter::maxNonStarters marks, and an
+// invisible one (KeywordFilter::isInvisible()) only where emoji and scripts
+// need it: a zero-width joiner in an emoji sequence or after a virama, a
+// zero-width non-joiner after a virama or between two Arabic letters, a
+// text or emoji presentation selector right after the character it chooses
+// for, and tag characters (U+E0020 to U+E007F) only as the flag of England,
+// Scotland, or Wales; never an ideographic variation selector. So no tag
+// reads as nothing, or as another with text hidden in it. A tag that fails
+// this is never stored, so a view that names one lists nothing, and SQLite
+// is never given it.
 bool storableTag(const QString &tag);
 // Whether `text` holds half of a surrogate pair on its own, as a relay's
 // JSON can ("\ud800"). Qt binds such a string to SQLite as broken UTF-8, so
@@ -78,8 +88,18 @@ QString shownName(const QString &name);
 // the same under: cleaned like a category's name, and without the
 // invisible format characters (zero-width spaces, byte order marks, soft
 // hyphens) that would make two different tags look the same, save the
-// zero-width joiner and the tag characters that emoji are built from.
+// zero-width joiner and the tag characters that emoji are built from, and
+// in Unicode's NFC, so spellings that differ only in how an accent is
+// encoded are one tag. Those kept stay spelled as they came, as the web app
+// has them, so no stored tag is rewritten.
 QString tagName(const QString &tag);
+// `tag` as one given here (typed, renamed to, or imported) is kept: trimmed,
+// and in NFC, as tagName() shows it, so a new tag goes out in the form
+// other clients most likely compare by. Given its own result, it returns it
+// as it is, so what tagProblem() checks is what is stored. One too long to
+// be a tag in any form is only trimmed, as is one with half of a surrogate
+// pair, for tagProblem() to refuse.
+QString typedTag(const QString &tag);
 
 // The longest category name a subscription list carries (the web app's
 // schema).
@@ -90,9 +110,9 @@ inline constexpr int maxCategoryNameLength = 256;
 // is, which FeedParser::cleanText() would not leave it if it held a control
 // character, a bidirectional override, or a run of spaces.
 QString categoryNameProblem(const QString &name);
-// Why `tag`, with the spaces around it trimmed, cannot be a tag given here,
-// or empty when it can: storableTag() must take it, and it must show as it
-// is in the sources pane (tagName()), with no control character, direction
+// Why `tag`, as typedTag() keeps it, cannot be a tag given here, or empty
+// when it can: storableTag() must take it, and it must show as it is in the
+// sources pane (tagName()), with no control character, direction
 // mark, invisible format character, or run of spaces, as a category's name
 // must read back as it is (categoryNameProblem()). Tags pulled from the web
 // app are held only to storableTag().
@@ -104,10 +124,11 @@ QString formatTagList(const QStringList &tags);
 // The tags of a comma-separated list, as formatTagList() writes it, as a
 // feed is to carry them. Of `current`, the tags the feed carries now, each
 // one the list has as formatTagList() wrote it is kept as it is, unchecked;
-// every other one is trimmed and checked (tagProblem()), blanks are left
-// out, and of those that show the same (tagName()) as one kept or one
-// before, the first. Null, with why in `problem`, when a quote is left
-// open, a tag is refused, or they are more than maxTagsPerFeed.
+// every other one is taken as typedTag() keeps it and checked
+// (tagProblem()), blanks are left out, and of those that show the same
+// (tagName()) as one kept or one before, the first. Null, with why in
+// `problem`, when a quote is left open, a tag is refused, or they are more
+// than maxTagsPerFeed.
 std::optional<QStringList> parseTagList(const QString &text, QString *problem, const QStringList &current = {});
 // Why a change to the categories or tags (Store::renameCategory() and the
 // like) was refused: the sync account it was worked out under is no longer

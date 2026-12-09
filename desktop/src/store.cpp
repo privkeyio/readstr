@@ -6,6 +6,7 @@
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QJsonObject>
 #include <QRegularExpression>
 #include <QSet>
 #include <QSqlDriver>
@@ -1996,7 +1997,7 @@ bool Store::tagImportedFeeds(const QList<ImportedTags> &tags, int *tagged) {
         for (const QString &candidate : candidates) {
             if (kept.size() >= Sync::maxTagsPerFeed || examined++ >= Opml::maxTagsPerOutline)
                 break;
-            const QString tag = candidate.trimmed();
+            const QString tag = Sync::typedTag(candidate);
             if (tag.isEmpty() || seen.contains(tag) || !Sync::tagProblem(tag).isEmpty())
                 continue;
             const QString name = Sync::tagName(tag);
@@ -2473,10 +2474,25 @@ Article articleFrom(const StoreQuery &query) {
     return article;
 }
 
+// Every spelling of a tag the feeds carry, for a filter of tags to find the
+// others canonically equivalent to each of its own (scopeSql()); none for a
+// filter of no tags. Should they not be read, the filter's tags match only as spelled,
+// and the query they are read for fails as this one did, with its error.
+QStringList storedTags(const QSqlDatabase &db, const ArticleFilter &filter) {
+    QStringList tags;
+    if (filter.tags.isEmpty())
+        return tags;
+    StoreQuery query(db);
+    if (query.exec(QStringLiteral("SELECT DISTINCT t.value FROM feeds f, json_each(f.tags) t WHERE t.type = 'text'")))
+        while (query.next())
+            tags << query.value(0).toString();
+    return tags;
+}
+
 // The conditions that keep a list to the filter's feeds, its feedId, its
 // category, and its tags, which the open article (alsoId) is held to as
-// well.
-QString scopeSql(const ArticleFilter &filter, QVariantList &values) {
+// well. `stored` is every spelling of a tag the feeds carry (storedTags()).
+QString scopeSql(const ArticleFilter &filter, const QStringList &stored, QVariantList &values) {
     QString sql;
     if (filter.feedId) {
         sql += " AND i.feed_id = ?";
@@ -2493,35 +2509,51 @@ QString scopeSql(const ArticleFilter &filter, QVariantList &values) {
     }
     if (!filter.tags.isEmpty()) {
         // One feed lookup for the list, rather than one for each article,
-        // which reads each feed's tags once against the tags wanted, bound
-        // as one JSON array so no count of them meets SQLite's cap on
-        // parameters. A feed carries every tag when as many of its distinct
-        // tags are among them as they are distinct, which a tag it or the
-        // filter lists twice does not change; json_each() gives NULL tags no
-        // rows. A tag no feed can carry (Sync::storableTag()) is never bound,
-        // as older SQLite could match it as another: wanted with the others,
-        // it leaves no feed, and as one spelling of many, it is passed over.
-        // The set finds a spelling seen before in one lookup, where the
-        // list, which keeps the order bound, would scan every one.
-        QStringList tags;
-        QSet<QString> seen;
+        // which reads each feed's tags once against the tags wanted. Each
+        // one wanted is any spelling a feed carries with the same NFC
+        // (KeywordFilter::canonicalComposition()): an imported or renamed
+        // tag is stored in NFC, and a view, or a feed tagged elsewhere, can
+        // have the same tag with its accent apart, which no one can tell
+        // from it. Spellings that differ otherwise, in case or spaces, are
+        // other tags, as the web app has them. They are bound as one JSON
+        // object, of each spelling to its NFC, so no count of them meets
+        // SQLite's cap on parameters. A feed carries
+        // every tag when as many distinct ones are among its spellings as
+        // are wanted, which a tag it or the filter lists twice, or in two
+        // spellings, does not change; json_each() gives NULL tags no rows. A
+        // tag no feed can carry (Sync::storableTag()) is never bound, as
+        // older SQLite could match it as another: wanted with the others,
+        // it leaves no feed, and as one spelling of many, it is passed over;
+        // nor does it bring in the spellings equivalent to it. NFC is put
+        // only to tags storableTag() takes, which are short, and have no
+        // half of a surrogate pair.
+        QJsonObject spellings;
+        QSet<QString> names;
         bool uncarried = false;
         for (const QString &tag : filter.tags) {
-            if (!Sync::storableTag(tag))
+            if (!Sync::storableTag(tag)) {
                 uncarried = true;
-            else if (!seen.contains(tag)) {
-                seen.insert(tag);
-                tags << tag;
+            } else {
+                const QString name = KeywordFilter::canonicalComposition(tag);
+                spellings.insert(tag, name);
+                names.insert(name);
             }
         }
-        if (tags.isEmpty() || (uncarried && !filter.anyTag))
+        if (spellings.isEmpty() || (uncarried && !filter.anyTag))
             return sql + QStringLiteral(" AND 0");
-        sql += " AND i.feed_id IN (SELECT f.id FROM feeds f, json_each(f.tags) t"
-               " WHERE t.value IN (SELECT value FROM json_each(?))";
-        values << jsonText(QJsonDocument(QJsonArray::fromStringList(tags)));
-        if (!filter.anyTag && tags.size() > 1) {
-            sql += " GROUP BY f.id HAVING COUNT(DISTINCT t.value) = ?";
-            values << tags.size();
+        for (const QString &tag : stored)
+            if (!spellings.contains(tag) && Sync::storableTag(tag))
+                if (const QString name = KeywordFilter::canonicalComposition(tag); names.contains(name))
+                    spellings.insert(tag, name);
+        // The spellings are put in a table of their own, read in that order,
+        // so SQLite looks each of a feed's tags up in an index it builds on
+        // them, rather than reading them all for every tag of every feed.
+        sql += " AND i.feed_id IN (WITH w(key, value) AS MATERIALIZED (SELECT key, value FROM json_each(?))"
+               " SELECT f.id FROM feeds f CROSS JOIN json_each(f.tags) t CROSS JOIN w WHERE t.value = w.key";
+        values << jsonText(QJsonDocument(spellings));
+        if (!filter.anyTag && names.size() > 1) {
+            sql += " GROUP BY f.id HAVING COUNT(DISTINCT w.value) = ?";
+            values << names.size();
         }
         sql += ')';
     }
@@ -2530,8 +2562,8 @@ QString scopeSql(const ArticleFilter &filter, QVariantList &values) {
 
 // The WHERE conditions a filter adds, after "WHERE 1". An item a filter
 // rule hides is never in a view.
-QString filterSql(const ArticleFilter &filter, QVariantList &values) {
-    QString sql = QStringLiteral(" AND " NOT_HIDDEN("i.")) + scopeSql(filter, values);
+QString filterSql(const ArticleFilter &filter, const QStringList &stored, QVariantList &values) {
+    QString sql = QStringLiteral(" AND " NOT_HIDDEN("i.")) + scopeSql(filter, stored, values);
     QStringList only;
     if (filter.unreadOnly)
         only << QStringLiteral("i.is_read = 0");
@@ -2626,6 +2658,7 @@ QList<Article> Store::articlesByWords(const ArticleFilter &filter, const QString
     // hold them, or maxScanned are read. Keeping each view's match per
     // article, as filter_flags keeps the rules', is the way past that bound.
     const QString searchJoin = searchJoinSql(match);
+    const QStringList stored = storedTags(m_db, filter);
     ArticleFilter rest = filter;
     rest.alsoId = 0;
     // Each article's place in the order too, to put alsoId in its own.
@@ -2659,7 +2692,7 @@ QList<Article> Store::articlesByWords(const ArticleFilter &filter, const QString
         values << match;
     QList<Article> result;
     QList<Place> places;
-    QString sql = withPlace("NULL") + searchJoin + " WHERE 1" + filterSql(rest, values);
+    QString sql = withPlace("NULL") + searchJoin + " WHERE 1" + filterSql(rest, stored, values);
     // Looked up on its own below, so it never counts against maxScanned.
     if (filter.alsoId) {
         sql += " AND i.id <> ?";
@@ -2721,7 +2754,7 @@ QList<Article> Store::articlesByWords(const ArticleFilter &filter, const QString
     if (!match.isEmpty())
         values << match;
     values << filter.alsoId;
-    sql = columns + searchJoin + " WHERE i.id = ? AND " NOT_HIDDEN("i.") + scopeSql(filter, values);
+    sql = columns + searchJoin + " WHERE i.id = ? AND " NOT_HIDDEN("i.") + scopeSql(filter, stored, values);
     query.prepare(sql);
     for (const QVariant &value : std::as_const(values))
         query.addBindValue(value);
@@ -2757,6 +2790,7 @@ QList<Article> Store::articles(const ArticleFilter &filter, bool *scanCapped, QL
     const QString match = matchExpression(filter.query);
     if (byWords(filter))
         return articlesByWords(filter, match, scanCapped, scannedIds);
+    const QStringList stored = storedTags(m_db, filter);
     QVariantList values;
     const QString searchJoin = searchJoinSql(match);
     const QString order = orderSql(filter, !match.isEmpty());
@@ -2764,7 +2798,7 @@ QList<Article> Store::articles(const ArticleFilter &filter, bool *scanCapped, QL
     if (!match.isEmpty())
         values << match;
     if (!filter.alsoId) {
-        sql += " WHERE 1" + filterSql(filter, values) + order + " LIMIT ?";
+        sql += " WHERE 1" + filterSql(filter, stored, values) + order + " LIMIT ?";
         values << (filter.limit > 0 ? filter.limit : -1);
     } else {
         // The limit applies to the rest, so the open article is listed even
@@ -2775,10 +2809,10 @@ QList<Article> Store::articles(const ArticleFilter &filter, bool *scanCapped, QL
         if (!match.isEmpty())
             values << match;
         sql += " WHERE i.id IN (SELECT id FROM (SELECT i.id FROM items i" + searchJoin + " WHERE 1"
-               + filterSql(rest, values) + " AND i.id <> ?" + order
+               + filterSql(rest, stored, values) + " AND i.id <> ?" + order
                + " LIMIT ?) UNION SELECT i.id FROM items i WHERE i.id = ? AND " NOT_HIDDEN("i.");
         values << filter.alsoId << (filter.limit > 0 ? filter.limit : -1) << filter.alsoId;
-        sql += scopeSql(filter, values) + ')' + order;
+        sql += scopeSql(filter, stored, values) + ')' + order;
     }
 
     QList<Article> result;
@@ -2834,17 +2868,22 @@ int Store::markRead(const ArticleFilter &filter, qint64 upToId, QList<ReadChange
                     bool *overflow) {
     if (overflow)
         *overflow = false;
-    QVariantList values;
-    QString where = QStringLiteral(" WHERE i.is_read = 0 AND i.id <= ?") + filterSql(filter, values);
     // A search marks only its matches read, as only they are in the view.
     const QString match = matchExpression(filter.query);
-    if (!match.isEmpty()) {
-        where += QStringLiteral(" AND i.id IN (SELECT rowid FROM items_fts WHERE items_fts MATCH ?)");
-        values << match;
-    }
+    const auto whereFor = [&](QVariantList &values) {
+        QString where = QStringLiteral(" WHERE i.is_read = 0 AND i.id <= ?")
+                        + filterSql(filter, storedTags(m_db, filter), values);
+        if (!match.isEmpty()) {
+            where += QStringLiteral(" AND i.id IN (SELECT rowid FROM items_fts WHERE items_fts MATCH ?)");
+            values << match;
+        }
+        return where;
+    };
     const qint64 now = QDateTime::currentSecsSinceEpoch();
     if (byWords(filter))
-        return markReadByWords(filter, upToId, where, values, now, changes, maxChanges, overflow);
+        return markReadByWords(filter, upToId, whereFor, now, changes, maxChanges, overflow);
+    QVariantList values;
+    QString where;
     const auto mark = [&] {
         StoreQuery query(m_db);
         query.prepare(QStringLiteral("UPDATE items AS i SET is_read = 1, read_at = ?") + where);
@@ -2856,14 +2895,29 @@ int Store::markRead(const ArticleFilter &filter, qint64 upToId, QList<ReadChange
             return fail(query.lastError().text()), -1;
         return query.numRowsAffected();
     };
-    if (!changes)
-        return mark();
+#ifdef READSTR_TESTS
+    if (markBeginHook)
+        markBeginHook();
+#endif
+    // The view's tags are read in the transaction that marks its articles,
+    // under the write lock: another connection may give a feed of the view
+    // another spelling of a tag with the same NFC before it begins, which
+    // tags read earlier would miss.
+    int marked = -1;
+    if (!changes) {
+        const bool ok = transaction([&] {
+            where = whereFor(values);
+            marked = mark();
+            return marked >= 0;
+        });
+        return ok ? marked : -1;
+    }
     // Listed and marked in one transaction, so the list is exactly what
     // was marked.
     QList<ReadChange> found;
     bool tooMany = false;
-    int marked = -1;
     const bool ok = transaction([&] {
+        where = whereFor(values);
         StoreQuery query(m_db);
         query.setForwardOnly(true);
         query.prepare(QStringLiteral("SELECT i.id, i.read_at FROM items AS i") + where);
@@ -2897,39 +2951,33 @@ int Store::markRead(const ArticleFilter &filter, qint64 upToId, QList<ReadChange
     return marked;
 }
 
-int Store::markReadByWords(const ArticleFilter &filter, qint64 upToId, const QString &where,
-                           const QVariantList &values, qint64 now, QList<ReadChange> *changes, qsizetype maxChanges,
-                           bool *overflow) {
-    // The articles to look at, with no transaction open, as
-    // markReadByFilter() reads, so other connections write meanwhile; only
-    // those a capped list read, when it was capped.
-    QList<qint64> candidates;
+int Store::markReadByWords(const ArticleFilter &filter, qint64 upToId,
+                           const std::function<QString(QVariantList &)> &where, qint64 now,
+                           QList<ReadChange> *changes, qsizetype maxChanges, bool *overflow) {
+    // The view's tags, the articles to look at and which of them hold the
+    // words, all from one snapshot of the library, so the articles are
+    // looked for as the tags were read: another connection may give a feed
+    // of the view another spelling of a tag with the same NFC meanwhile,
+    // which the tags read would miss. Under WAL a read transaction keeps no
+    // writer waiting, so other connections write meanwhile; only those a
+    // capped list read, when it was capped.
     {
-        const QSet<qint64> scanned(filter.scannedIds.cbegin(), filter.scannedIds.cend());
         StoreQuery query(m_db);
-        query.setForwardOnly(true);
-        query.prepare(QStringLiteral("SELECT i.id FROM items AS i") + where);
-        query.addBindValue(upToId);
-        for (const QVariant &value : std::as_const(values))
-            query.addBindValue(value);
-        if (!query.exec())
-            return fail(query.lastError().text()), -1;
-        // The open article is looked up apart from the capped scan, so it is
-        // never in `scanned`, though the list shows it when it holds the words.
-        while (query.next())
-            if (const qint64 id = query.value(0).toLongLong();
-                scanned.isEmpty() || scanned.contains(id) || (filter.alsoId && id == filter.alsoId))
-                candidates << id;
-        if (query.lastError().isValid())
+        if (!query.exec(QStringLiteral("BEGIN")))
             return fail(query.lastError().text()), -1;
     }
+    QList<qint64> candidates;
+    QVariantList values;
+    QString scope;
     // Each article as it is now, which the words are looked for in as
     // articles() looks for them, still held to all the view's other rules.
     StoreQuery text(m_db);
-    text.setForwardOnly(true);
-    text.prepare(QStringLiteral("SELECT i.read_at, i.title, i.summary, i.author, i.content, i.address"
-                                " FROM items AS i")
-                 + where + QStringLiteral(" AND i.id = ?"));
+    const auto prepare = [&] {
+        text.setForwardOnly(true);
+        text.prepare(QStringLiteral("SELECT i.read_at, i.title, i.summary, i.author, i.content, i.address"
+                                    " FROM items AS i")
+                     + scope + QStringLiteral(" AND i.id = ?"));
+    };
     // Whether the article `id` is still in the view and holds the words.
     const auto holds = [&](qint64 id, std::optional<qint64> *readAt) {
         text.addBindValue(upToId);
@@ -2952,13 +3000,58 @@ int Store::markReadByWords(const ArticleFilter &filter, qint64 upToId, const QSt
         return std::optional<bool>{matchesWords(filter, article)};
     };
     QList<qint64> ids;
-    for (const qint64 id : std::as_const(candidates)) {
-        const std::optional<bool> match = holds(id, nullptr);
-        if (!match)
-            return fail(text.lastError().text()), -1;
-        if (*match)
-            ids << id;
+    const auto scan = [&] {
+        scope = where(values);
+#ifdef READSTR_TESTS
+        if (wordsScopeHook)
+            wordsScopeHook();
+#endif
+        {
+            const QSet<qint64> scanned(filter.scannedIds.cbegin(), filter.scannedIds.cend());
+            StoreQuery query(m_db);
+            query.setForwardOnly(true);
+            query.prepare(QStringLiteral("SELECT i.id FROM items AS i") + scope);
+            query.addBindValue(upToId);
+            for (const QVariant &value : std::as_const(values))
+                query.addBindValue(value);
+            if (!query.exec())
+                return fail(query.lastError().text());
+            // The open article is looked up apart from the capped scan, so it
+            // is never in `scanned`, though the list shows it when it holds
+            // the words.
+            while (query.next())
+                if (const qint64 id = query.value(0).toLongLong();
+                    scanned.isEmpty() || scanned.contains(id) || (filter.alsoId && id == filter.alsoId))
+                    candidates << id;
+            if (query.lastError().isValid())
+                return fail(query.lastError().text());
+        }
+        prepare();
+        for (const qint64 id : std::as_const(candidates)) {
+            const std::optional<bool> match = holds(id, nullptr);
+            if (!match)
+                return fail(text.lastError().text());
+            if (*match)
+                ids << id;
+        }
+        return true;
+    };
+    bool read = false;
+    try {
+        read = scan();
+    } catch (...) {
+        // Otherwise the snapshot stays open until this connection closes,
+        // and the next begin() on it fails.
+        rollback();
+        throw;
     }
+    text.finish();
+    if (!read) {
+        rollback();
+        return -1;
+    }
+    if (!commit())
+        return -1;
 #ifdef READSTR_TESTS
     if (filterWriteHook)
         filterWriteHook();
@@ -2971,6 +3064,12 @@ int Store::markReadByWords(const ArticleFilter &filter, qint64 upToId, const QSt
     bool tooMany = false;
     int marked = 0;
     const bool ok = transaction([&] {
+        // The view's tags matched again as the feeds carry them now: another
+        // connection may have since given a feed of the view one in another
+        // spelling with the same NFC, which the scope read before would miss.
+        values.clear();
+        scope = where(values);
+        prepare();
         StoreQuery write(m_db);
         write.prepare(QStringLiteral("UPDATE items SET is_read = 1, read_at = ? WHERE id = ?"));
         for (const qint64 id : std::as_const(ids)) {
@@ -3868,21 +3967,29 @@ bool Store::setFeedTagList(qint64 feedId, const QString &list, OrganizeChange *c
 
 namespace {
 // `tags` with every tag that shows as `name` (Sync::tagName()) in place of
-// `to`, or left out for an empty one, and of those that show the same, the
-// first.
+// `to`, once, where the first of them was, or left out for an empty one.
+// `to` joins a tag the feed carries that shows the same, which it keeps in
+// its place, but only one storableTag() takes: one kept from before such
+// tags were refused is in no view of the new name, so the feed still gets
+// `to` beside it. Every other tag is kept as it is stored: two spellings of one
+// name (an "é" as one character, and as "e" and a combining accent) are two
+// tags to the web app, so neither is dropped for a rename of another tag.
 QStringList retagged(const QStringList &tags, const QString &name, const QString &to) {
+    const QString shown = Sync::tagName(to);
+    const bool carried = std::any_of(tags.cbegin(), tags.cend(), [&](const QString &tag) {
+        const QString each = Sync::tagName(tag);
+        return each != name && each == shown && Sync::storableTag(tag);
+    });
     QStringList out;
-    QSet<QString> names;
+    bool placed = to.isEmpty() || carried;
     for (const QString &tag : tags) {
-        const bool renamed = Sync::tagName(tag) == name;
-        if (renamed && to.isEmpty())
-            continue;
-        const QString kept = renamed ? to : tag;
-        const QString shown = Sync::tagName(kept);
-        if (names.contains(shown))
-            continue;
-        names.insert(shown);
-        out << kept;
+        if (Sync::tagName(tag) != name) {
+            if (!out.contains(tag))
+                out << tag;
+        } else if (!placed) {
+            out << to;
+            placed = true;
+        }
     }
     return out;
 }
@@ -3894,7 +4001,7 @@ bool Store::renameTag(const QString &name, const QString &to, OrganizeChange *ch
     // storableTag()), and one would reach SQLite as broken UTF-8.
     if (Sync::hasLoneSurrogate(name))
         return fail(Sync::noSuchTag(name));
-    const QString tag = to.trimmed();
+    const QString tag = Sync::typedTag(to);
     if (const QString why = Sync::tagProblem(tag); !why.isEmpty())
         return fail(why);
     return retagFeeds(name, tag, change, expectedPubkey);
