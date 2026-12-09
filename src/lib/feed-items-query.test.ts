@@ -15,11 +15,35 @@ describe('feedItemsQuery', () => {
     expect(feedItemsQuery({ ...base, selectedTags: ['news'] })).toEqual({ state: 'empty' })
   })
 
-  it('lists the matching feeds for tags some feeds carry', () => {
+  it('asks for the selected tags, not the matching feeds, when some feeds carry them', () => {
     const feeds = [{ id: 'a' }, { id: 'undefined' }, { id: 'b' }]
+    expect(feedItemsQuery({ ...base, selectedTags: ['news', 'tech'], feeds })).toEqual({
+      state: 'ready',
+      input: { tags: ['news', 'tech'] },
+    })
+  })
+
+  it('asks for the selected tags however many feeds carry them', () => {
+    const feeds = Array.from({ length: 1200 }, (_, i) => ({ id: `feed-${i}` }))
     expect(feedItemsQuery({ ...base, selectedTags: ['news'], feeds })).toEqual({
       state: 'ready',
-      input: { feedIds: ['a', 'b'] },
+      input: { tags: ['news'] },
+    })
+  })
+
+  it('asks for the selected category, uncategorized included, when some feeds are in it', () => {
+    const feeds = [{ id: 'a' }]
+    for (const selectedCategoryId of ['c', 'uncategorized']) {
+      expect(feedItemsQuery({ ...base, organizationMode: 'categories', selectedCategoryId, feeds })).toEqual({
+        state: 'ready',
+        input: { categoryId: selectedCategoryId },
+      })
+    }
+  })
+
+  it('lists nothing when every matching feed id is malformed', () => {
+    expect(feedItemsQuery({ ...base, selectedTags: ['news'], feeds: [{ id: 'undefined' }, { id: '' }] })).toEqual({
+      state: 'empty',
     })
   })
 

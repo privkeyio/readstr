@@ -49,6 +49,32 @@ const REVIVE_BATCH_SIZE = 500
 // Largest value of a Postgres integer column, as Category.sortOrder
 const INT4_MAX = 2147483647
 
+// A tags or category view's filter, shared by getFeeds and getFeedItems so a
+// view the sidebar can show is always one whose articles can be listed. Tags
+// take no length cap because subscribing and tag edits store tags of any
+// length. A category id is a generated cuid or "uncategorized". Neither can
+// hold NUL, which Postgres refuses in text, so it is refused here as bad input.
+const noNul = (v: string) => !v.includes('\u0000')
+const viewFilterSchema = z.object({
+  tags: z.array(z.string().refine(noNul, 'Tag must not contain NUL')).max(100).optional(),
+  categoryId: z.string().max(100).refine(noNul, 'Category id must not contain NUL').optional(),
+})
+
+// The subscriptions a tags or category view lists. getFeeds and getFeedItems
+// both filter with it, so a view's articles come from exactly the feeds its
+// sidebar shows. A feed matches only when it carries every selected tag, and
+// "uncategorized" selects the feeds in no category.
+function viewSubscriptionWhere(view?: { tags?: string[]; categoryId?: string }): Prisma.SubscriptionWhereInput {
+  const where: Prisma.SubscriptionWhereInput = {}
+  if (view?.tags && view.tags.length > 0) {
+    where.tags = { hasEvery: view.tags }
+  }
+  if (view?.categoryId) {
+    where.categoryId = view.categoryId === 'uncategorized' ? null : view.categoryId
+  }
+  return where
+}
+
 // Profile discovery opens up to MAX_REQUEST_RELAYS sockets and lookups per
 // call, so it gets its own per-user budget.
 function limitProfileDiscovery(name: string, pubkey: string) {
@@ -457,9 +483,7 @@ export const feedRouter = createTRPCRouter({
 
   // Get all user feeds with unread counts
   getFeeds: subscribedProcedure
-    .input(z.object({
-      tags: z.array(z.string()).max(100).optional(),
-      categoryId: z.string().optional(),
+    .input(viewFilterSchema.extend({
       autoSync: z.boolean().default(true),
       forceSync: z.boolean().optional(),
     }).optional())
@@ -1072,25 +1096,9 @@ export const feedRouter = createTRPCRouter({
       }
 
       const whereClause: Prisma.SubscriptionWhereInput = {
+        ...viewSubscriptionWhere(input),
         userPubkey: ctx.nostrPubkey,
         deletedAt: null, // Exclude soft-deleted subscriptions
-      }
-
-      // Filter by tags if provided
-      if (input?.tags && input.tags.length > 0) {
-        whereClause.tags = {
-          hasEvery: input.tags,
-        }
-      }
-
-      // Filter by category if provided
-      if (input?.categoryId) {
-        // Handle "uncategorized" as a special case
-        if (input.categoryId === 'uncategorized') {
-          whereClause.categoryId = null
-        } else {
-          whereClause.categoryId = input.categoryId
-        }
       }
 
       const subscriptions = await ctx.db.subscription.findMany({
@@ -1166,10 +1174,12 @@ export const feedRouter = createTRPCRouter({
 
   // Get feed items for a specific feed or all feeds
   getFeedItems: subscribedProcedure
-    .input(z.object({
+    // A tags or category view sends its filter rather than its feeds' ids,
+    // which may be more than feedIds or a GET URL can hold.
+    .input(viewFilterSchema.extend({
       feedId: z.string().optional(),
-      feedIds: z.array(z.string()).max(500).optional(), // Array of feed IDs for tag filtering
-      limit: z.number().min(1).max(100).default(50),
+      feedIds: z.array(z.string()).max(500).optional(),
+      limit: z.number().int().min(1).max(100).default(50),
       cursor: z.string().optional(),
       unreadOnly: z.boolean().optional(),
     }))
@@ -1181,9 +1191,10 @@ export const feedRouter = createTRPCRouter({
         ? input.feedIds.filter((id): id is string => !!id && typeof id === 'string' && id !== 'undefined')
         : []
 
-      // Scope any client-supplied feedId/feedIds to the caller's subscriptions
+      // Scope any client-supplied feedId/feedIds and view filter to the
+      // caller's subscriptions.
       const subscriptions = await ctx.db.subscription.findMany({
-        where: { userPubkey: ctx.nostrPubkey, deletedAt: null },
+        where: { ...viewSubscriptionWhere(input), userPubkey: ctx.nostrPubkey, deletedAt: null },
         select: { feedId: true },
       })
       const subscribedFeedIds = new Set(subscriptions.map((s: { feedId: string }) => s.feedId))
