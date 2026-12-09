@@ -2883,7 +2883,7 @@ int Store::markRead(const ArticleFilter &filter, qint64 upToId, QList<ReadChange
     if (byWords(filter))
         return markReadByWords(filter, upToId, whereFor, now, changes, maxChanges, overflow);
     QVariantList values;
-    const QString where = whereFor(values);
+    QString where;
     const auto mark = [&] {
         StoreQuery query(m_db);
         query.prepare(QStringLiteral("UPDATE items AS i SET is_read = 1, read_at = ?") + where);
@@ -2895,14 +2895,29 @@ int Store::markRead(const ArticleFilter &filter, qint64 upToId, QList<ReadChange
             return fail(query.lastError().text()), -1;
         return query.numRowsAffected();
     };
-    if (!changes)
-        return mark();
+#ifdef READSTR_TESTS
+    if (markBeginHook)
+        markBeginHook();
+#endif
+    // The view's tags are read in the transaction that marks its articles,
+    // under the write lock: another connection may give a feed of the view
+    // another spelling of a tag with the same NFC before it begins, which
+    // tags read earlier would miss.
+    int marked = -1;
+    if (!changes) {
+        const bool ok = transaction([&] {
+            where = whereFor(values);
+            marked = mark();
+            return marked >= 0;
+        });
+        return ok ? marked : -1;
+    }
     // Listed and marked in one transaction, so the list is exactly what
     // was marked.
     QList<ReadChange> found;
     bool tooMany = false;
-    int marked = -1;
     const bool ok = transaction([&] {
+        where = whereFor(values);
         StoreQuery query(m_db);
         query.setForwardOnly(true);
         query.prepare(QStringLiteral("SELECT i.id, i.read_at FROM items AS i") + where);

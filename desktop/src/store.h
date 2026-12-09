@@ -648,6 +648,10 @@ public:
     // once it has read the view's tags, before it looks for the articles in
     // the view, on its thread.
     static inline std::function<void()> wordsScopeHook;
+    // Only in the test build: called by markRead() for a filter without
+    // words just before it begins the transaction that reads the view's
+    // tags and marks its articles, on its thread.
+    static inline std::function<void()> markBeginHook;
     // Only in the test build: called by articles() for each article it
     // reads to look for a filter's words in.
     static inline std::function<void()> wordsReadHook;
