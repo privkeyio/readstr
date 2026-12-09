@@ -465,6 +465,25 @@ export function FeedReader() {
   // A disabled query without data still reports loading, which suits a view
   // waiting for its feeds but not one that matches no feed.
   const itemsLoading = itemsQuery.state !== 'empty' && itemsQueryLoading
+
+  // A tags or category view's items are cached under the filter alone, not
+  // its feeds' ids, so a getFeeds refetch that changes which feeds match (a
+  // tag edit, or the subscription list sync getFeeds runs) would not refetch
+  // them. Items fetched alongside that getFeeds request may also have read the
+  // feeds from before the sync, so refetch them once the view's feeds change.
+  const viewFilterKey =
+    itemsQuery.state === 'ready' && (itemsQuery.input.tags || itemsQuery.input.categoryId)
+      ? JSON.stringify(itemsQuery.input)
+      : null
+  const viewFeedIdsKey = viewFilterKey ? feeds.map((f: { id: string }) => f.id).sort().join('\n') : null
+  const viewFeedIdsRef = useRef<{ filter: string | null; feedIds: string | null } | null>(null)
+  useEffect(() => {
+    const prev = viewFeedIdsRef.current
+    viewFeedIdsRef.current = { filter: viewFilterKey, feedIds: viewFeedIdsKey }
+    if (viewFilterKey && prev?.filter === viewFilterKey && prev.feedIds !== viewFeedIdsKey) {
+      void utils.feed.getFeedItems.invalidate(feedQueryInput)
+    }
+  }, [viewFilterKey, viewFeedIdsKey, utils, feedQueryInput])
   
   // Mutations
   const subscribeFeedMutation = api.feed.subscribeFeed.useMutation({

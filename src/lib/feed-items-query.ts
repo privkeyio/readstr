@@ -1,4 +1,4 @@
-export type FeedItemsQueryInput = { feedId?: string; feedIds?: string[] }
+export type FeedItemsQueryInput = { feedId?: string; feedIds?: string[]; tags?: string[]; categoryId?: string }
 
 // 'waiting': the view is filtered by tags or a category and the matching feeds
 // are not known yet, so asking for items now would list every article.
@@ -23,11 +23,16 @@ export function feedItemsQuery(opts: {
   if (opts.selectedFeed !== 'all') {
     return { state: 'ready', input: isFeedId(opts.selectedFeed) ? { feedId: opts.selectedFeed } : {} }
   }
-  const filtered =
-    (opts.organizationMode === 'tags' && opts.selectedTags.length > 0) ||
-    (opts.organizationMode === 'categories' && !!opts.selectedCategoryId)
-  if (!filtered) return { state: 'ready', input: {} }
+  let view: FeedItemsQueryInput | null = null
+  if (opts.organizationMode === 'tags') {
+    if (opts.selectedTags.length > 0) view = { tags: opts.selectedTags }
+  } else if (opts.selectedCategoryId) {
+    view = { categoryId: opts.selectedCategoryId }
+  }
+  if (!view) return { state: 'ready', input: {} }
   if (!opts.feedsLoaded) return { state: 'waiting' }
-  const feedIds = opts.feeds.map((f) => f.id).filter(isFeedId)
-  return feedIds.length > 0 ? { state: 'ready', input: { feedIds } } : { state: 'empty' }
+  // The server filters by the view itself, as getFeeds does, rather than by
+  // the matching feeds' ids, which may be more than getFeedItems takes or a
+  // GET URL can hold.
+  return opts.feeds.some((f) => isFeedId(f.id)) ? { state: 'ready', input: view } : { state: 'empty' }
 }
