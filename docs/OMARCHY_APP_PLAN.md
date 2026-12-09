@@ -1,5 +1,8 @@
 # Readstr for Omarchy — Research & Plan
 
+> The app now lives in [privkeyio/readstr-desktop](https://github.com/privkeyio/readstr-desktop).
+> Paths below written as `desktop/...` are at that repo's root.
+
 Status: proposal · 2026-11-10
 
 A native desktop Readstr for [Omarchy](https://omarchy.org), in the spirit of
@@ -122,7 +125,7 @@ Go with A. B can be added later as an optional "server account" backend behind t
 ## 3. Architecture
 
 ```text
-readstr/desktop/                (binary, package, app id: readstr)
+readstr-desktop/                (binary, package, app id: readstr)
 ├── readstr.pro
 ├── bin/{build,test,install}
 ├── src/
@@ -253,10 +256,12 @@ for sync integration tests.
 
 ## 8. Decisions
 
-1. **Repo location: `desktop/` in this monorepo**, alongside `chrome-extension/`. It
-   shares fixtures and the sync docs with the web app. Releases are tagged `desktop-v<version>`,
-   and the `omarchy-pkgs` PKGBUILD builds from that tag's tarball with `cd desktop`.
-   CI builds `desktop/` only when files under it change.
+1. **Repo location: its own repo,
+   [privkeyio/readstr-desktop](https://github.com/privkeyio/readstr-desktop).** The app
+   started in `desktop/` in this monorepo, alongside `chrome-extension/`, with releases
+   tagged `desktop-v<version>`. On 2026-12-09 it moved to its own repo. Releases are now
+   tagged `v<version>` there, and the `omarchy-pkgs` PKGBUILD builds from that repo's tag
+   tarball. The sync docs stay in this repo.
 2. **Name: `readstr`** for the binary, package, `.desktop` file, icon and Wayland app id.
    The web app is never packaged as an Arch package, so nothing clashes.
 3. **The desktop app is free.** Reading, local storage, search, OPML, Nostr sync, the
@@ -331,7 +336,8 @@ WebKitGTK does.
 
 #### What the fixtures showed (2026-11-30)
 
-We checked in 30 synthetic fixtures under `desktop/tests/fixtures/rendering/`. Each one
+We checked in 30 synthetic fixtures under `tests/fixtures/rendering/` in
+[privkeyio/readstr-desktop](https://github.com/privkeyio/readstr-desktop). Each one
 copies one platform's markup with made-up content: Substack, WordPress classic and
 Gutenberg, Ghost, Medium, Blogger, Hugo, Jekyll, a NIP-23 event, GitHub releases,
 YouTube, a podcast, PeerTube, and plain text. Others cover tables, code, math,
