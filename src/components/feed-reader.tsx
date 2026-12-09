@@ -471,6 +471,9 @@ export function FeedReader() {
   // tag edit, or the subscription list sync getFeeds runs) would not refetch
   // them. Items fetched alongside that getFeeds request may also have read the
   // feeds from before the sync, so refetch them once the view's feeds change.
+  // The view's first request may still be in flight, and invalidating a query
+  // that has no data yet joins that request rather than starting a new one, so
+  // cancel it first to make the refetch read the current feeds.
   const viewFilterKey =
     itemsQuery.state === 'ready' && (itemsQuery.input.tags || itemsQuery.input.categoryId)
       ? JSON.stringify(itemsQuery.input)
@@ -481,7 +484,9 @@ export function FeedReader() {
     const prev = viewFeedIdsRef.current
     viewFeedIdsRef.current = { filter: viewFilterKey, feedIds: viewFeedIdsKey }
     if (viewFilterKey && prev?.filter === viewFilterKey && prev.feedIds !== viewFeedIdsKey) {
-      void utils.feed.getFeedItems.invalidate(feedQueryInput)
+      void utils.feed.getFeedItems
+        .cancel(feedQueryInput)
+        .then(() => utils.feed.getFeedItems.invalidate(feedQueryInput))
     }
   }, [viewFilterKey, viewFeedIdsKey, utils, feedQueryInput])
   
