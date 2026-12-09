@@ -42,9 +42,9 @@ export const advanceReadListAppliedInputSchema = z.object({
 
 /**
  * The key an item has in a kind 30405 event: its guid, or its link when it has
- * none. The desktop keys items the same way (feedparser.cpp finishItem, with the
- * guid trimmed) and uses the Nostr event id for Nostr items, which the web
- * stores as the guid.
+ * none. The desktop keys items the same way (src/feedparser.cpp finishItem in
+ * privkeyio/readstr-desktop, with the guid trimmed) and uses the Nostr event id
+ * for Nostr items, which the web stores as the guid.
  */
 export function readSyncKey(item: { guid: string | null; url: string | null }): string | null {
   const guid = item.guid?.trim()

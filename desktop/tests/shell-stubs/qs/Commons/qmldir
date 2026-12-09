@@ -1,5 +1,0 @@
-module qs.Commons
-singleton I18n 1.0 I18n.qml
-singleton Style 1.0 Style.qml
-ShellIpc 1.0 ShellIpc.qml
-Translations 1.0 Translations.qml
